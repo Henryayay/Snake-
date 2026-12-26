@@ -11,9 +11,11 @@ import type { AppleVisualToken, ThemeDefinition } from '../ui/themes';
 import type { EffectsManager } from './effects';
 
 export interface BoardLayoutRefs {
+  shellEl: HTMLElement;
+  hudTopEl: HTMLElement;
   cabinetEl: HTMLElement;
   bezelTopEl: HTMLElement;
-  dragHintEl: HTMLElement;
+  hintEl: HTMLElement;
   boardStageEl: HTMLElement;
 }
 
@@ -104,21 +106,27 @@ export class BoardRenderer {
         const isLandscapeSplit = window.getComputedStyle(layout.cabinetEl).display === 'contents';
         if (isLandscapeSplit) {
           layout.cabinetEl.style.width = '';
+          layout.shellEl.style.removeProperty('--cabinet-w');
           const stageRect = layout.boardStageEl.getBoundingClientRect();
           const raw = Math.floor(Math.min(stageRect.width - 4, stageRect.height - 4));
           target = Math.max(192, Math.floor(raw / GRID_SIZE) * GRID_SIZE);
         } else {
-          const outerRect = measureEl.getBoundingClientRect();
-          const topH = layout.bezelTopEl.offsetHeight;
-          const hintH = layout.dragHintEl.offsetHeight;
-          const availW = outerRect.width - 4;
-          const availH = outerRect.height - topH - hintH - 16;
-          const raw = Math.floor(Math.min(availW, availH));
-          if (raw > 0) {
-            const snapped = Math.max(192, Math.floor(raw / GRID_SIZE) * GRID_SIZE);
-            layout.cabinetEl.style.width = `${snapped + 4}px`;
-            target = snapped;
-          }
+          const shellRect = layout.shellEl.getBoundingClientRect();
+          const availW = shellRect.width - 4;
+          const availH =
+            shellRect.height -
+            layout.hudTopEl.offsetHeight -
+            layout.bezelTopEl.offsetHeight -
+            layout.hintEl.offsetHeight -
+            28;
+          const snapped = Math.max(
+            192,
+            Math.floor(Math.min(availW, availH) / GRID_SIZE) * GRID_SIZE,
+          );
+          const cabinetW = snapped + 4;
+          layout.cabinetEl.style.width = `${cabinetW}px`;
+          layout.shellEl.style.setProperty('--cabinet-w', `${cabinetW}px`);
+          target = snapped;
         }
       } else {
         const rect = measureEl.getBoundingClientRect();
@@ -149,9 +157,11 @@ export class BoardRenderer {
     this.resizeHandler = syncSize;
     syncSize();
     this.resizeObserver = new ResizeObserver(() => syncSize());
-    this.resizeObserver.observe(measureEl);
     if (layout) {
+      this.resizeObserver.observe(layout.shellEl);
       this.resizeObserver.observe(layout.boardStageEl);
+    } else {
+      this.resizeObserver.observe(measureEl);
     }
     window.addEventListener('resize', syncSize);
   }

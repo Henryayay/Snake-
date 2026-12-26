@@ -1,5 +1,5 @@
 import type { Direction } from '../game/types';
-import { DragSteeringTracker, type DragVisualState } from './gesture';
+import { SwipeRecognizer, type SwipeFeedback } from './gesture';
 
 export interface InputCallbacks {
   onDirection: (dir: Direction) => void;
@@ -8,10 +8,9 @@ export interface InputCallbacks {
   onFirstGesture: () => void;
 }
 
-export interface DragSurfaceOptions {
-  canDrag?: () => boolean;
-  getHeading?: () => Direction;
-  onVisualChange?: (state: DragVisualState) => void;
+export interface SwipeSurfaceOptions {
+  canSwipe?: () => boolean;
+  onSwipeVisual?: (feedback: SwipeFeedback) => void;
 }
 
 const INTERACTIVE_SELECTOR = 'button, a, input, [data-no-drag]';
@@ -57,14 +56,20 @@ export class InputController {
     this.cleanups.push(() => window.removeEventListener('keydown', onKeyDown));
   }
 
-  public attachDragAnywhere(surface: HTMLElement, options?: DragSurfaceOptions): void {
-    const tracker = new DragSteeringTracker();
+  public attachSwipeAnywhere(surface: HTMLElement, options?: SwipeSurfaceOptions): void {
+    const recognizer = new SwipeRecognizer();
     let activePointerId: number | null = null;
 
-    const finishDrag = () => {
+    const cancelSwipe = () => {
       if (activePointerId === null) return;
       activePointerId = null;
-      options?.onVisualChange?.(tracker.end());
+      recognizer.cancel();
+    };
+
+    const emitFeedback = (feedback: SwipeFeedback | null) => {
+      if (!feedback) return;
+      options?.onSwipeVisual?.(feedback);
+      this.callbacks.onDirection(feedback.direction);
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -75,62 +80,54 @@ export class InputController {
 
       const target = e.target as Element | null;
       if (target?.closest(INTERACTIVE_SELECTOR)) return;
-      if (options?.canDrag && !options.canDrag()) return;
+      if (options?.canSwipe && !options.canSwipe()) return;
 
       activePointerId = e.pointerId;
-      const visual = tracker.start(e.clientX, e.clientY, e.timeStamp);
-      options?.onVisualChange?.(visual);
+      recognizer.start(e.clientX, e.clientY);
     };
 
     const onPointerMove = (e: PointerEvent) => {
       if (activePointerId === null || e.pointerId !== activePointerId) return;
 
-      if (options?.canDrag && !options.canDrag()) {
-        finishDrag();
+      if (options?.canSwipe && !options.canSwipe()) {
+        cancelSwipe();
         return;
       }
 
       if (e.cancelable) e.preventDefault();
-
-      const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
-      const samples = coalesced.length > 0 ? coalesced : [e];
-      let latestVisual = tracker.getState();
-
-      for (const sample of samples) {
-        const heading = options?.getHeading?.() ?? null;
-        const { direction, visual } = tracker.move(
-          sample.clientX,
-          sample.clientY,
-          sample.timeStamp,
-          heading,
-        );
-        latestVisual = visual;
-        if (direction) {
-          this.callbacks.onDirection(direction);
-        }
-      }
-
-      options?.onVisualChange?.(latestVisual);
+      emitFeedback(recognizer.move(e.clientX, e.clientY));
     };
 
-    const onPointerEnd = (e: PointerEvent) => {
+    const onPointerUp = (e: PointerEvent) => {
       if (activePointerId === null || e.pointerId !== activePointerId) return;
-      finishDrag();
+      activePointerId = null;
+
+      if (options?.canSwipe && !options.canSwipe()) {
+        recognizer.cancel();
+        return;
+      }
+
+      emitFeedback(recognizer.end(e.clientX, e.clientY));
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      cancelSwipe();
     };
 
     surface.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove, { passive: false });
-    window.addEventListener('pointerup', onPointerEnd);
-    window.addEventListener('pointercancel', onPointerEnd);
-    window.addEventListener('blur', finishDrag);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    window.addEventListener('blur', cancelSwipe);
 
     this.cleanups.push(() => {
-      finishDrag();
+      cancelSwipe();
       surface.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerEnd);
-      window.removeEventListener('pointercancel', onPointerEnd);
-      window.removeEventListener('blur', finishDrag);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', cancelSwipe);
     });
   }
 

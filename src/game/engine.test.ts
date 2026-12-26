@@ -76,12 +76,10 @@ describe('findBellyMatch (Match-3 + Rainbow wildcards)', () => {
 describe('Input Queue & Collision Rules', () => {
   it('supports 2-step U-turn buffering and blocks 180-degree self-reversal', () => {
     const state = makePlayingState();
-    // Moving RIGHT
     expect(queueDirection(state, 'LEFT')).toBe(false);
     expect(queueDirection(state, 'RIGHT')).toBe(false);
     expect(queueDirection(state, 'UP')).toBe(true);
     expect(queueDirection(state, 'LEFT')).toBe(true);
-    // Max queue length is 2
     expect(queueDirection(state, 'DOWN')).toBe(false);
 
     stepTick(state, createMulberry32(1));
@@ -109,7 +107,6 @@ describe('Input Queue & Collision Rules', () => {
 
   it('allows moving into vacating tail tip when not eating', () => {
     const state = makePlayingState();
-    // 2x2 closed loop where head moves into current tail tile
     state.segments = [
       { x: 5, y: 5 },
       { x: 6, y: 5 },
@@ -292,7 +289,6 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
 
   it('awards +5 Body-Only Graze capped at 4 per apple, never for walls, and resets on apple eaten', () => {
     const state = makePlayingState();
-    // Place head right along top wall (y=0) with straight body -> NO wall graze!
     state.segments = [
       { x: 5, y: 0 },
       { x: 4, y: 0 },
@@ -308,12 +304,10 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
     expect(state.score).toBe(0);
     expect(state.totalGrazes).toBe(0);
 
-    // Now arrange snake in a long U-shape so head glides parallel adjacent to index >= 2 body segments
-    // even as the tail retracts over 5 ticks
     state.segments = [
-      { x: 4, y: 5 }, // head moving RIGHT
-      { x: 3, y: 5 }, // neck (idx 1)
-      { x: 3, y: 6 }, // idx 2
+      { x: 4, y: 5 },
+      { x: 3, y: 5 },
+      { x: 3, y: 6 },
       { x: 4, y: 6 },
       { x: 5, y: 6 },
       { x: 6, y: 6 },
@@ -343,14 +337,12 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
     ];
     state.direction = 'RIGHT';
 
-    // 5 grazing steps -> only first 4 count (+20)
     for (let i = 0; i < 5; i++) {
       stepTick(state, createMulberry32(5 + i));
     }
     expect(state.grazesSinceApple).toBe(MAX_GRAZES_PER_APPLE);
     expect(state.score).toBe(20);
 
-    // Eat an apple directly ahead -> resets grazesSinceApple to 0
     const nextPos = { x: state.segments[0].x + 1, y: state.segments[0].y };
     state.apples[0] = { id: 50, pos: nextPos, color: 'rainbow', remainingMs: 5000, spawnedAtMs: 0 };
     stepTick(state, createMulberry32(99));
@@ -358,14 +350,14 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
     expect(state.score).toBe(20 + 25);
   });
 
-  it('accelerates smoothly from 145ms down to 78ms minimum', () => {
+  it('accelerates smoothly from 155ms down to 102ms minimum', () => {
     expect(computeTickMs(3, 0)).toBe(BASE_TICK_MS);
     expect(computeTickMs(12, 6)).toBeLessThan(BASE_TICK_MS);
     expect(computeTickMs(12, 6)).toBeGreaterThan(MIN_TICK_MS);
     expect(computeTickMs(100, 50)).toBe(MIN_TICK_MS);
   });
 
-  it('triggers chained 2x Combo when a match collapse aligns another 3-of-a-kind', () => {
+  it('triggers rainbow wildcard match and awards +25 apple plus match score', () => {
     const state = makePlayingState();
     state.segments = [
       { x: 8, y: 8 },
@@ -376,27 +368,6 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
       { x: 3, y: 8 },
       { x: 2, y: 8 },
     ];
-    // Eating 'cyan' at front creates ['cyan', 'red', 'red', 'cyan', 'cyan'] -> wait:
-    // Eating 'red' with belly ['red', 'red', 'cyan', 'cyan', 'cyan']? No, start with ['red', 'red', 'cyan', 'cyan'] after a front cyan:
-    // Place ['cyan', 'red', 'red', 'cyan', 'cyan']? Wait: eating 'red' enters front -> ['red', 'red', 'red', 'cyan', 'cyan'] only 2 cyans.
-    // To chain: belly before eating is ['red', 'red', 'lime', 'lime', 'lime']? Already matched.
-    // Real chain: belly before eating is ['cyan', 'red', 'red', 'cyan', 'cyan'] isn't front-loaded.
-    // Real chain with Rainbow or front insert: belly is ['red', 'red', 'cyan', 'cyan', 'lime', 'lime'] -> can't chain without 1 outer segment.
-    // Real chain: belly is ['red', 'red', 'cyan', 'cyan']? Wait: if belly is ['cyan', 'red', 'red', 'cyan', 'cyan'] and we already had 'cyan' in front, eating 'red' puts 'red' at 0.
-    // What if belly is ['cyan', 'rainbow', 'cyan'] -> already matched.
-    // Chain occurs when belly is ['red', 'cyan', 'cyan', 'red', 'red'] and eating 'cyan'? No, that puts cyan at 0.
-    // Chain DOES occur when belly is ['red', 'red', 'cyan', 'cyan', 'cyan'] if a single match collapses two halves, e.g.
-    // belly = ['red', 'red', 'rainbow', 'cyan', 'cyan']? No, rainbow already matches.
-    // Specifically: belly = ['cyan', 'red', 'red', 'cyan'] -> eat 'cyan' -> ['cyan', 'cyan', 'red', 'red', 'cyan'] (no).
-    // When belly = ['red', 'red', 'cyan', 'cyan'] (valid), no 3-match. When belly = ['cyan', 'cyan', 'red', 'red', 'cyan'] and you insert at index 0...
-    // Actually: if belly = ['red', 'cyan', 'cyan', 'red', 'red'] -> no match. Wait: front-loading ALWAYS inserts at index 0, so a chain only happens when index 0 completes a match that was sandwiched between matching colors, e.g. belly = ['red', 'red', 'cyan'] -> no, because index 0 is the front edge!
-    // What if belly = ['rainbow', 'red', 'cyan', 'cyan']? No match yet! Now eat 'red' -> ['red', 'rainbow', 'red', 'cyan', 'cyan'] -> ['red', 'rainbow', 'red'] pops -> remaining ['cyan', 'cyan'] (2).
-    // If belly = ['rainbow', 'red', 'cyan', 'cyan']... wait if belly = ['red', 'rainbow', 'cyan', 'lime'] (no match), can front-load chain?
-    // Suppose belly = ['red', 'red', 'cyan', 'cyan', 'red']? Wait: index 0..1 is red, red. Eating red -> ['red','red','red', 'cyan','cyan','red'] -> pops 0..2 -> ['cyan','cyan','red'].
-    // Suppose belly = ['cyan', 'cyan', 'lime', 'lime', 'lime'] - already matched.
-    // Wait: what if belly = ['cyan', 'rainbow', 'red', 'red'] -> already matched (rainbow+red+red)!
-    // So with front-loading, eating a Rainbow with ['red', 'red', 'cyan', 'cyan'] pops ['rainbow', 'red', 'red'] leaving ['cyan', 'cyan'].
-    // Let's test Rainbow eating directly: +25 apple points + 150 match points = 175!
     state.belly = ['red', 'red', 'cyan', 'lime', 'violet', 'cyan'];
     state.armoredTailCount = 0;
     state.direction = 'RIGHT';

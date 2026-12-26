@@ -1,8 +1,8 @@
 export const GRID_SIZE = 16;
 export const TOTAL_TILES = GRID_SIZE * GRID_SIZE;
 
-export const BASE_TICK_MS = 145;
-export const MIN_TICK_MS = 78;
+export const BASE_TICK_MS = 155;
+export const MIN_TICK_MS = 102;
 
 export const MAX_INPUT_QUEUE = 2;
 
@@ -20,12 +20,9 @@ export const SCORE_GRAZE = 5;
 export const MAX_GRAZES_PER_APPLE = 4;
 export const MATCH_BASE_SCORE = 150;
 
-export const DRAG_FIRST_THRESHOLD_PX = 14;
-export const DRAG_CHAIN_THRESHOLD_PX = 12;
-export const DRAG_AXIS_RATIO = 1.15;
-export const DRAG_FLICK_THRESHOLD_PX = 10;
-export const DRAG_FLICK_VELOCITY_PX_MS = 0.55;
-export const DRAG_HEADING_FORGIVE_RATIO = 0.7;
+export const SWIPE_MOVE_THRESHOLD_PX = 28;
+export const SWIPE_RELEASE_THRESHOLD_PX = 20;
+export const SWIPE_AXIS_RATIO = 1.25;
 
 export const REGULAR_COLORS = ['red', 'cyan', 'lime', 'violet'] as const;
 

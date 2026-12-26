@@ -9,7 +9,7 @@ import { advanceSimulation, createInitialState, queueDirection } from '../game/e
 import { createMulberry32, getDailySeedInfo, mathRng, type Rng } from '../game/rng';
 import type { Direction, GameEvent, GameMode, GameState } from '../game/types';
 import { InputController } from '../input/controller';
-import type { DragVisualState } from '../input/gesture';
+import type { SwipeFeedback } from '../input/gesture';
 import { EffectsManager } from '../render/effects';
 import { BoardRenderer } from '../render/renderer';
 import { pixelIcon, pixelShapeSvg } from './icons';
@@ -30,12 +30,7 @@ const CHEVRON_SVG: Record<Direction, string> = {
   RIGHT: '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" fill="currentColor"><rect x="4" y="2" width="2" height="2"/><rect x="4" y="10" width="2" height="2"/><rect x="6" y="2" width="2" height="10"/><rect x="8" y="4" width="2" height="6"/><rect x="10" y="6" width="2" height="2"/></svg>',
 };
 
-const CHEVRON_OFFSET: Record<Direction, { x: number; y: number }> = {
-  UP: { x: 0, y: -20 },
-  DOWN: { x: 0, y: 20 },
-  LEFT: { x: -20, y: 0 },
-  RIGHT: { x: 20, y: 0 },
-};
+const SWIPE_PULSE_MS = 180;
 
 export class OvergrowthApp {
   private root: HTMLElement;
@@ -46,7 +41,7 @@ export class OvergrowthApp {
   private isNewBest = false;
   private themeId: ThemeId;
   private showRules = false;
-  private hasDraggedInRun = false;
+  private hasSwipedInRun = false;
 
   private sound: SoundEngine;
   private effects = new EffectsManager();
@@ -56,6 +51,7 @@ export class OvergrowthApp {
   private rafId = 0;
   private lastFrameMs = 0;
   private toastTimeout = 0;
+  private swipePulseTimeout = 0;
 
   private scoreValEl!: HTMLElement;
   private bestValEl!: HTMLElement;
@@ -68,10 +64,8 @@ export class OvergrowthApp {
   private themeToggleBtn!: HTMLButtonElement;
   private pauseToggleBtn!: HTMLButtonElement;
   private overlayEl!: HTMLElement;
-  private dragHintEl!: HTMLElement;
-  private dragIndicatorEl!: HTMLElement;
-  private dragAnchorEl!: HTMLElement;
-  private dragChevronEl!: HTMLElement;
+  private swipeHintEl!: HTMLElement;
+  private swipeChevronEl!: HTMLElement;
   private toastEl!: HTMLElement;
 
   private lastBellySignature = '';
@@ -98,8 +92,8 @@ export class OvergrowthApp {
 
   private mountDOM(): void {
     this.root.innerHTML = `
-      <div class="shell">
-        <header class="hud-top">
+      <div class="shell" id="shell">
+        <header class="hud-top" id="hud-top">
           <div class="scores-group">
             <div class="stat-block stat-score">
               <span class="stat-label">SCR</span>
@@ -134,20 +128,19 @@ export class OvergrowthApp {
 
             <main class="board-stage" id="board-stage">
               <div class="board-frame" id="board-frame">
-                <canvas id="game-canvas" aria-label="Snake Match-3 Overgrowth board"></canvas>
+                <canvas id="game-canvas" aria-label="SNAKE+ game board"></canvas>
                 <div class="scanlines" aria-hidden="true"></div>
                 <div class="overlay" id="game-overlay"></div>
               </div>
             </main>
           </section>
 
-          <div class="drag-hint" id="drag-hint">DRAG ANYWHERE TO STEER</div>
+          <div class="swipe-hint" id="swipe-hint">SWIPE ANYWHERE TO STEER</div>
         </div>
       </div>
 
-      <div class="drag-indicator" id="drag-indicator" aria-hidden="true">
-        <div class="drag-anchor" id="drag-anchor"></div>
-        <div class="drag-chevron" id="drag-chevron"></div>
+      <div class="swipe-pulse" aria-hidden="true">
+        <div class="swipe-chevron" id="swipe-chevron"></div>
       </div>
 
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -164,26 +157,27 @@ export class OvergrowthApp {
     this.themeToggleBtn = this.root.querySelector('#btn-theme')!;
     this.pauseToggleBtn = this.root.querySelector('#btn-pause')!;
     this.overlayEl = this.root.querySelector('#game-overlay')!;
-    this.dragHintEl = this.root.querySelector('#drag-hint')!;
-    this.dragIndicatorEl = this.root.querySelector('#drag-indicator')!;
-    this.dragAnchorEl = this.root.querySelector('#drag-anchor')!;
-    this.dragChevronEl = this.root.querySelector('#drag-chevron')!;
+    this.swipeHintEl = this.root.querySelector('#swipe-hint')!;
+    this.swipeChevronEl = this.root.querySelector('#swipe-chevron')!;
     this.toastEl = this.root.querySelector('#toast')!;
   }
 
   private setupSubsystems(): void {
     const canvas = this.root.querySelector<HTMLCanvasElement>('#game-canvas')!;
-    const cabinetOuter = this.root.querySelector<HTMLElement>('#cabinet-outer')!;
+    const shell = this.root.querySelector<HTMLElement>('#shell')!;
+    const hudTop = this.root.querySelector<HTMLElement>('#hud-top')!;
     const cabinet = this.root.querySelector<HTMLElement>('#cabinet')!;
     const bezelTop = this.root.querySelector<HTMLElement>('#bezel-top')!;
     const boardStage = this.root.querySelector<HTMLElement>('#board-stage')!;
     const rulesBtn = this.root.querySelector<HTMLButtonElement>('#btn-rules')!;
 
     this.renderer = new BoardRenderer(canvas);
-    this.renderer.observe(cabinetOuter, {
+    this.renderer.observe(shell, {
+      shellEl: shell,
+      hudTopEl: hudTop,
       cabinetEl: cabinet,
       bezelTopEl: bezelTop,
-      dragHintEl: this.dragHintEl,
+      hintEl: this.swipeHintEl,
       boardStageEl: boardStage,
     });
 
@@ -210,13 +204,9 @@ export class OvergrowthApp {
     });
 
     this.input.attachKeyboard();
-    this.input.attachDragAnywhere(this.root, {
-      canDrag: () => !this.showRules && this.state.status === 'playing',
-      getHeading: () =>
-        this.state.inputQueue.length > 0
-          ? this.state.inputQueue[this.state.inputQueue.length - 1]
-          : this.state.direction,
-      onVisualChange: (visual) => this.updateDragIndicator(visual),
+    this.input.attachSwipeAnywhere(this.root, {
+      canSwipe: () => !this.showRules && this.state.status === 'playing',
+      onSwipeVisual: (feedback) => this.showSwipePulse(feedback),
     });
 
     this.muteToggleBtn.addEventListener('click', () => {
@@ -267,37 +257,25 @@ export class OvergrowthApp {
     });
   }
 
-  private updateDragIndicator(visual: DragVisualState): void {
-    if (!visual.active) {
-      this.dragIndicatorEl.classList.remove('active');
-      return;
+  private showSwipePulse(feedback: SwipeFeedback): void {
+    if (!this.hasSwipedInRun) {
+      this.hasSwipedInRun = true;
+      this.swipeHintEl.classList.add('faded');
     }
 
-    if (!this.hasDraggedInRun) {
-      this.hasDraggedInRun = true;
-      this.dragHintEl.classList.add('faded');
-    }
+    window.clearTimeout(this.swipePulseTimeout);
+    this.swipeChevronEl.innerHTML = CHEVRON_SVG[feedback.direction];
+    this.swipeChevronEl.style.transform = `translate(${Math.round(feedback.x - 9)}px, ${Math.round(feedback.y - 9)}px)`;
+    this.swipeChevronEl.classList.add('visible');
 
-    this.dragIndicatorEl.classList.add('active');
-    this.dragAnchorEl.style.transform = `translate(${Math.round(visual.anchorX - 5)}px, ${Math.round(visual.anchorY - 5)}px)`;
+    this.swipePulseTimeout = window.setTimeout(() => {
+      this.swipeChevronEl.classList.remove('visible');
+    }, SWIPE_PULSE_MS);
+  }
 
-    let chevronDir = visual.lastDirection;
-    if (!chevronDir) {
-      const dx = visual.currentX - visual.anchorX;
-      const dy = visual.currentY - visual.anchorY;
-      if (Math.hypot(dx, dy) >= 6) {
-        chevronDir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : dy > 0 ? 'DOWN' : 'UP';
-      }
-    }
-
-    if (chevronDir) {
-      const offset = CHEVRON_OFFSET[chevronDir];
-      this.dragChevronEl.classList.add('visible');
-      this.dragChevronEl.innerHTML = CHEVRON_SVG[chevronDir];
-      this.dragChevronEl.style.transform = `translate(${Math.round(visual.anchorX + offset.x - 7)}px, ${Math.round(visual.anchorY + offset.y - 7)}px)`;
-    } else {
-      this.dragChevronEl.classList.remove('visible');
-    }
+  private hideSwipePulse(): void {
+    window.clearTimeout(this.swipePulseTimeout);
+    this.swipeChevronEl.classList.remove('visible');
   }
 
   private handleDirectionInput(dir: Direction): void {
@@ -317,9 +295,9 @@ export class OvergrowthApp {
     this.mode = mode;
     this.showRules = false;
     this.isNewBest = false;
-    this.hasDraggedInRun = false;
-    this.dragHintEl.classList.remove('faded');
-    this.dragIndicatorEl.classList.remove('active');
+    this.hasSwipedInRun = false;
+    this.swipeHintEl.classList.remove('faded');
+    this.hideSwipePulse();
 
     let dailyDateKey: string | null = null;
     if (mode === 'daily') {
@@ -353,7 +331,7 @@ export class OvergrowthApp {
     }
     if (this.state.status === 'playing') {
       this.state.status = 'paused';
-      this.dragIndicatorEl.classList.remove('active');
+      this.hideSwipePulse();
       this.syncHud();
       this.renderOverlay();
     } else if (this.state.status === 'paused') {
@@ -394,7 +372,7 @@ export class OvergrowthApp {
           this.sound.playComboExpire();
           break;
         case 'game_over': {
-          this.dragIndicatorEl.classList.remove('active');
+          this.hideSwipePulse();
           const prevBest = this.bestScore;
           const updatedBest = saveBestScore(
             this.state.mode,
@@ -541,16 +519,15 @@ export class OvergrowthApp {
       const daily = getDailySeedInfo();
       this.overlayEl.innerHTML = `
         <div class="card" data-no-drag>
-          <div class="title-kicker">SNAKE MATCH-3</div>
-          <h1 class="game-title">OVERGROWTH</h1>
+          <h1 class="game-title title-hero">SNAKE+</h1>
           <p class="subtitle">16x16 Snake meets front-loaded Match-3 digestion &amp; untimed Combo Shatters.</p>
           <div class="mode-pills" role="tablist" aria-label="Game mode">
-            <button type="button" class="mode-btn ${this.mode === 'overgrowth' ? 'active' : ''}" data-mode="overgrowth">OVERGROWTH</button>
+            <button type="button" class="mode-btn ${this.mode === 'overgrowth' ? 'active' : ''}" data-mode="overgrowth">CLASSIC</button>
             <button type="button" class="mode-btn ${this.mode === 'daily' ? 'active' : ''}" data-mode="daily">DAILY ${daily.dateKey.slice(5)}</button>
           </div>
           <button type="button" class="primary-btn" id="btn-play">${pixelIcon('play', 14)}<span>PLAY</span></button>
           <button type="button" class="secondary-btn" id="btn-open-rules">${pixelIcon('info', 14)}<span>RULES</span></button>
-          <p class="controls-hint">DRAG ANYWHERE / ARROWS / WASD</p>
+          <p class="controls-hint">SWIPE ANYWHERE / ARROWS / WASD</p>
         </div>
       `;
 
@@ -639,8 +616,9 @@ export class OvergrowthApp {
 
     this.overlayEl.querySelector('#btn-title')?.addEventListener('click', () => {
       this.sound.unlock();
-      this.hasDraggedInRun = false;
-      this.dragHintEl.classList.remove('faded');
+      this.hasSwipedInRun = false;
+      this.swipeHintEl.classList.remove('faded');
+      this.hideSwipePulse();
       this.state = createInitialState({ mode: this.mode, status: 'title', rng: mathRng });
       this.effects.clear();
       this.lastBellySignature = '';
@@ -657,9 +635,9 @@ export class OvergrowthApp {
     const modeLabel =
       this.state.mode === 'daily' && this.state.dailyDateKey
         ? `DAILY ${this.state.dailyDateKey}`
-        : 'OVERGROWTH';
+        : 'CLASSIC';
     const text = [
-      `SNAKE MATCH-3: OVERGROWTH (${modeLabel})`,
+      `SNAKE+ (${modeLabel})`,
       `SCORE: ${this.state.score.toLocaleString()}`,
       `MAX COMBO: ${this.state.maxCombo}X | MATCHES: ${this.state.totalMatches}`,
       `GOLD SHATTERED: ${this.state.goldTailsShattered} | APPLES: ${this.state.applesEaten}`,
@@ -667,7 +645,7 @@ export class OvergrowthApp {
 
     if (navigator.share) {
       try {
-        await navigator.share({ title: 'SNAKE MATCH-3: OVERGROWTH', text });
+        await navigator.share({ title: 'SNAKE+', text });
         return;
       } catch {
       }
@@ -714,6 +692,8 @@ export class OvergrowthApp {
 
   public destroy(): void {
     window.cancelAnimationFrame(this.rafId);
+    window.clearTimeout(this.toastTimeout);
+    window.clearTimeout(this.swipePulseTimeout);
     this.input.destroy();
     this.renderer.destroy();
   }

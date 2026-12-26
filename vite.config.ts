@@ -11,9 +11,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'],
       manifest: {
-        name: 'SNAKE MATCH-3: OVERGROWTH',
-        short_name: 'Overgrowth',
-        description: 'Classic Snake tension meets fast-paced Match-3 digestion and timed Combo Streaks.',
+        name: 'SNAKE+',
+        short_name: 'SNAKE+',
+        description: 'Classic 16x16 Snake meets front-loaded Match-3 digestion and untimed Combo Shatters.',
         theme_color: '#0d0d12',
         background_color: '#0d0d12',
         display: 'standalone',

@@ -44,7 +44,7 @@ export function pointsEqual(a: Point, b: Point): boolean {
 
 export function computeTickMs(snakeLength: number, totalMatches: number): number {
   const extraLength = Math.max(0, snakeLength - 3);
-  const reduction = extraLength * 1.4 + totalMatches * 2.2;
+  const reduction = extraLength * 0.75 + totalMatches * 1.1;
   return Math.max(MIN_TICK_MS, Math.round(BASE_TICK_MS - reduction));
 }
 
@@ -228,7 +228,6 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
     y: head.y + delta.y,
   };
 
-  // Wall collision
   if (nextHead.x < 0 || nextHead.x >= GRID_SIZE || nextHead.y < 0 || nextHead.y >= GRID_SIZE) {
     state.status = 'gameover';
     state.gameOverReason = 'wall';
@@ -239,7 +238,6 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
   const appleIndex = state.apples.findIndex((a) => pointsEqual(a.pos, nextHead));
   const willEat = appleIndex !== -1;
 
-  // Self collision (vacating tail tip is safe when not eating)
   const bodyCheckLimit = willEat ? state.segments.length : state.segments.length - 1;
   for (let i = 0; i < bodyCheckLimit; i++) {
     if (pointsEqual(state.segments[i], nextHead)) {
@@ -250,7 +248,6 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
     }
   }
 
-  // Advance head
   state.segments.unshift(nextHead);
 
   if (willEat) {
@@ -261,7 +258,6 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
     const eatPoints = eaten.color === 'rainbow' ? SCORE_RAINBOW_APPLE : SCORE_REGULAR_APPLE;
     state.score += eatPoints;
 
-    // Front-loading belly: eaten apple enters immediately behind the head
     state.belly.unshift(eaten.color);
 
     events.push({
@@ -351,7 +347,6 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
 
     maintainRegularApples(state, rng);
 
-    // Check full-board victory
     if (state.segments.length >= TOTAL_TILES) {
       state.status = 'victory';
       state.gameOverReason = 'victory';
@@ -361,7 +356,6 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
   } else {
     state.segments.pop();
 
-    // Body-only graze check (non-neck segments index >= 2, max 4 per apple eaten)
     if (state.grazesSinceApple < MAX_GRAZES_PER_APPLE) {
       const grazedBodyPos = findBodyGraze(state.segments);
       if (grazedBodyPos) {
