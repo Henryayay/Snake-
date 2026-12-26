@@ -15,5 +15,9 @@
     "vite": "^6.2.2",
     "vite-plugin-pwa": "^0.21.1",
     "vitest": "^3.0.9"
+  },
+  "dependencies": {
+    "@fontsource/ibm-plex-mono": "^6.0.0",
+    "@fontsource/silkscreen": "^6.0.0"
   }
 }

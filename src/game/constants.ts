@@ -10,7 +10,7 @@ export const ACTIVE_REGULAR_APPLES = 2;
 export const RAINBOW_EVERY_N_MATCHES = 2;
 export const RAINBOW_LIFETIME_MS = 12_000;
 
-export const COMBO_WINDOW_MS = 7_000;
+export const COMBO_APPLE_BUDGET = 3;
 export const HITSTOP_1X_MS = 75;
 export const HITSTOP_COMBO_MS = 140;
 
@@ -20,7 +20,12 @@ export const SCORE_GRAZE = 5;
 export const MAX_GRAZES_PER_APPLE = 4;
 export const MATCH_BASE_SCORE = 150;
 
-export const SWIPE_THRESHOLD_PX = 20;
+export const DRAG_FIRST_THRESHOLD_PX = 14;
+export const DRAG_CHAIN_THRESHOLD_PX = 12;
+export const DRAG_AXIS_RATIO = 1.15;
+export const DRAG_FLICK_THRESHOLD_PX = 10;
+export const DRAG_FLICK_VELOCITY_PX_MS = 0.55;
+export const DRAG_HEADING_FORGIVE_RATIO = 0.7;
 
 export const REGULAR_COLORS = ['red', 'cyan', 'lime', 'violet'] as const;
 
@@ -77,7 +82,6 @@ export const COLOR_META: Record<AppleColor, ColorMeta> = {
 export const STORAGE_KEYS = {
   highScoreOvergrowth: 'overgrowth_best_score_v1',
   highScoreDaily: 'overgrowth_daily_best_v1',
-  dpadEnabled: 'overgrowth_dpad_enabled_v1',
   muted: 'overgrowth_muted_v1',
   theme: 'overgrowth_theme_v1',
 } as const;

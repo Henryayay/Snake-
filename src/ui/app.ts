@@ -1,46 +1,41 @@
 import { SoundEngine, triggerHaptic } from '../audio/sfx';
 import {
   COLOR_META,
-  COMBO_WINDOW_MS,
+  COMBO_APPLE_BUDGET,
   REGULAR_COLORS,
   type AppleColor,
-  type ShapeKind,
 } from '../game/constants';
 import { advanceSimulation, createInitialState, queueDirection } from '../game/engine';
 import { createMulberry32, getDailySeedInfo, mathRng, type Rng } from '../game/rng';
 import type { Direction, GameEvent, GameMode, GameState } from '../game/types';
 import { InputController } from '../input/controller';
+import type { DragVisualState } from '../input/gesture';
 import { EffectsManager } from '../render/effects';
 import { BoardRenderer } from '../render/renderer';
+import { pixelIcon, pixelShapeSvg } from './icons';
 import {
-  THEMES,
   loadBestScore,
-  loadDpadPreference,
   loadMutedPreference,
   loadThemePreference,
   saveBestScore,
-  saveDpadPreference,
   saveMutedPreference,
   saveThemePreference,
-  type ThemeId,
 } from './storage';
+import { THEME_ORDER, THEMES, applyThemeToDocument, type ThemeId } from './themes';
 
-function shapeSvg(shape: ShapeKind, color: string, size = 12): string {
-  switch (shape) {
-    case 'diamond':
-      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24"><polygon points="12,2 22,12 12,22 2,12" fill="${color}"/></svg>`;
-    case 'circle':
-      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="${color}"/></svg>`;
-    case 'triangle':
-      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24"><polygon points="12,3 22,20 2,20" fill="${color}"/></svg>`;
-    case 'square':
-      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" fill="${color}"/></svg>`;
-    case 'star':
-      return `<svg width="${size}" height="${size}" viewBox="0 0 24 24"><polygon points="12,2 15,9 22,9 16.5,13.5 18.5,21 12,16.5 5.5,21 7.5,13.5 2,9 9,9" fill="${color}"/></svg>`;
-  }
-}
+const CHEVRON_SVG: Record<Direction, string> = {
+  UP: '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" fill="currentColor"><rect x="6" y="2" width="2" height="2"/><rect x="4" y="4" width="6" height="2"/><rect x="2" y="6" width="10" height="2"/><rect x="2" y="8" width="2" height="2"/><rect x="10" y="8" width="2" height="2"/></svg>',
+  DOWN: '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="4" width="2" height="2"/><rect x="10" y="4" width="2" height="2"/><rect x="2" y="6" width="10" height="2"/><rect x="4" y="8" width="6" height="2"/><rect x="6" y="10" width="2" height="2"/></svg>',
+  LEFT: '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" fill="currentColor"><rect x="2" y="6" width="2" height="2"/><rect x="4" y="4" width="2" height="6"/><rect x="6" y="2" width="2" height="10"/><rect x="8" y="2" width="2" height="2"/><rect x="8" y="10" width="2" height="2"/></svg>',
+  RIGHT: '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" fill="currentColor"><rect x="4" y="2" width="2" height="2"/><rect x="4" y="10" width="2" height="2"/><rect x="6" y="2" width="2" height="10"/><rect x="8" y="4" width="2" height="6"/><rect x="10" y="6" width="2" height="2"/></svg>',
+};
 
-const THEME_ORDER: ThemeId[] = ['neon', 'synth', 'solar'];
+const CHEVRON_OFFSET: Record<Direction, { x: number; y: number }> = {
+  UP: { x: 0, y: -20 },
+  DOWN: { x: 0, y: 20 },
+  LEFT: { x: -20, y: 0 },
+  RIGHT: { x: 20, y: 0 },
+};
 
 export class OvergrowthApp {
   private root: HTMLElement;
@@ -49,9 +44,9 @@ export class OvergrowthApp {
   private mode: GameMode = 'overgrowth';
   private bestScore = 0;
   private isNewBest = false;
-  private dpadEnabled: boolean;
   private themeId: ThemeId;
   private showRules = false;
+  private hasDraggedInRun = false;
 
   private sound: SoundEngine;
   private effects = new EffectsManager();
@@ -62,29 +57,30 @@ export class OvergrowthApp {
   private lastFrameMs = 0;
   private toastTimeout = 0;
 
-  // Cached DOM references
-  private shellEl!: HTMLElement;
   private scoreValEl!: HTMLElement;
   private bestValEl!: HTMLElement;
   private goldValEl!: HTMLElement;
   private comboBadgeEl!: HTMLElement;
-  private comboFillEl!: HTMLElement;
-  private comboTimerEl!: HTMLElement;
   private bellyStripEl!: HTMLElement;
   private rainbowPillEl!: HTMLElement;
-  private dpadToggleBtn!: HTMLButtonElement;
+  private rainbowTimeEl!: HTMLElement;
   private muteToggleBtn!: HTMLButtonElement;
   private themeToggleBtn!: HTMLButtonElement;
   private pauseToggleBtn!: HTMLButtonElement;
   private overlayEl!: HTMLElement;
+  private dragHintEl!: HTMLElement;
+  private dragIndicatorEl!: HTMLElement;
+  private dragAnchorEl!: HTMLElement;
+  private dragChevronEl!: HTMLElement;
   private toastEl!: HTMLElement;
 
   private lastBellySignature = '';
+  private lastComboBadgeSig = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
-    this.dpadEnabled = loadDpadPreference();
     this.themeId = loadThemePreference();
+    applyThemeToDocument(THEMES[this.themeId]);
     this.sound = new SoundEngine(loadMutedPreference());
     this.bestScore = loadBestScore('overgrowth');
     this.state = createInitialState({ mode: 'overgrowth', status: 'title', rng: this.rng });
@@ -94,95 +90,102 @@ export class OvergrowthApp {
     this.syncHud();
     this.renderOverlay();
     this.startLoop();
+
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => this.renderer.syncNow());
+    }
   }
 
   private mountDOM(): void {
     this.root.innerHTML = `
-      <div class="shell" data-dpad="${this.dpadEnabled ? 'true' : 'false'}">
+      <div class="shell">
         <header class="hud-top">
           <div class="scores-group">
-            <div class="stat-block">
-              <span class="stat-label">Score</span>
+            <div class="stat-block stat-score">
+              <span class="stat-label">SCR</span>
               <span class="stat-value score-val" id="hud-score">0</span>
             </div>
-            <div class="stat-block">
-              <span class="stat-label" id="hud-best-label">Best</span>
+            <div class="stat-block stat-hi">
+              <span class="stat-label">HI</span>
               <span class="stat-value best-val" id="hud-best">${this.bestScore}</span>
             </div>
-            <div class="stat-block" title="Permanent Gold Tail Scales">
-              <span class="stat-label">Gold Tail</span>
+            <div class="stat-block stat-gold" title="Gold Tail Scales">
+              <span class="stat-label stat-icon-label">${pixelIcon('shield', 11)}</span>
               <span class="stat-value gold-val" id="hud-gold">0</span>
             </div>
           </div>
           <div class="actions-group">
-            <button class="icon-btn" id="btn-dpad" aria-label="Toggle on-screen D-pad" aria-pressed="${this.dpadEnabled}" title="Toggle D-Pad">🎮</button>
-            <button class="icon-btn" id="btn-mute" aria-label="Toggle sound" aria-pressed="${this.sound.isMuted()}" title="Sound">${this.sound.isMuted() ? '🔇' : '🔊'}</button>
-            <button class="icon-btn" id="btn-theme" aria-label="Switch color theme" title="Theme">🎨</button>
-            <button class="icon-btn" id="btn-rules" aria-label="How to play" title="How to Play">?</button>
-            <button class="icon-btn" id="btn-pause" aria-label="Toggle pause" title="Pause" disabled>⏸</button>
+            <button type="button" class="icon-btn" id="btn-mute" aria-label="Toggle sound" aria-pressed="${this.sound.isMuted()}" title="Sound">${pixelIcon(this.sound.isMuted() ? 'soundOff' : 'soundOn', 16)}</button>
+            <button type="button" class="icon-btn" id="btn-theme" aria-label="Switch color theme" title="Palette">${pixelIcon('palette', 16)}</button>
+            <button type="button" class="icon-btn" id="btn-rules" aria-label="How to play" title="Rules">${pixelIcon('info', 16)}</button>
+            <button type="button" class="icon-btn" id="btn-pause" aria-label="Toggle pause" title="Pause" disabled>${pixelIcon('pause', 16)}</button>
           </div>
         </header>
 
-        <section class="hud-status" aria-label="Combo and Belly Status">
-          <div class="combo-row">
-            <span class="combo-badge" id="combo-badge" data-level="0">NO COMBO</span>
-            <div class="combo-track">
-              <div class="combo-fill" id="combo-fill" data-hot="false"></div>
+        <div class="cabinet-outer" id="cabinet-outer">
+          <section class="cabinet" id="cabinet">
+            <div class="cabinet-bezel bezel-top" id="bezel-top" aria-label="Belly Queue">
+              <div class="belly-strip" id="belly-strip"></div>
+              <div class="bezel-badges">
+                <span class="combo-badge" id="combo-badge" data-level="0"></span>
+                <span class="rainbow-pill" id="rainbow-pill">${pixelIcon('star', 11)}<span id="rainbow-time">12.0</span></span>
+              </div>
             </div>
-            <span class="combo-timer-text" id="combo-timer">0.0s</span>
-          </div>
-          <div class="belly-row">
-            <div class="belly-strip" id="belly-strip"></div>
-            <span class="rainbow-pill" id="rainbow-pill">★ 12.0s</span>
-          </div>
-        </section>
 
-        <main class="board-stage" id="board-stage">
-          <div class="board-frame" id="board-frame">
-            <canvas id="game-canvas" aria-label="Snake Match-3 Overgrowth board"></canvas>
-            <div class="overlay" id="game-overlay"></div>
-          </div>
-        </main>
+            <main class="board-stage" id="board-stage">
+              <div class="board-frame" id="board-frame">
+                <canvas id="game-canvas" aria-label="Snake Match-3 Overgrowth board"></canvas>
+                <div class="scanlines" aria-hidden="true"></div>
+                <div class="overlay" id="game-overlay"></div>
+              </div>
+            </main>
+          </section>
 
-        <div class="dpad-wrap">
-          <div class="dpad-pad" id="dpad-pad" role="group" aria-label="Directional pad">
-            <button type="button" class="dpad-btn dpad-up" data-dir="UP" aria-label="Up">▲</button>
-            <button type="button" class="dpad-btn dpad-left" data-dir="LEFT" aria-label="Left">◀</button>
-            <div class="dpad-center" aria-hidden="true"></div>
-            <button type="button" class="dpad-btn dpad-right" data-dir="RIGHT" aria-label="Right">▶</button>
-            <button type="button" class="dpad-btn dpad-down" data-dir="DOWN" aria-label="Down">▼</button>
-          </div>
+          <div class="drag-hint" id="drag-hint">DRAG ANYWHERE TO STEER</div>
         </div>
       </div>
+
+      <div class="drag-indicator" id="drag-indicator" aria-hidden="true">
+        <div class="drag-anchor" id="drag-anchor"></div>
+        <div class="drag-chevron" id="drag-chevron"></div>
+      </div>
+
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
     `;
 
-    this.shellEl = this.root.querySelector('.shell')!;
     this.scoreValEl = this.root.querySelector('#hud-score')!;
     this.bestValEl = this.root.querySelector('#hud-best')!;
     this.goldValEl = this.root.querySelector('#hud-gold')!;
     this.comboBadgeEl = this.root.querySelector('#combo-badge')!;
-    this.comboFillEl = this.root.querySelector('#combo-fill')!;
-    this.comboTimerEl = this.root.querySelector('#combo-timer')!;
     this.bellyStripEl = this.root.querySelector('#belly-strip')!;
     this.rainbowPillEl = this.root.querySelector('#rainbow-pill')!;
-    this.dpadToggleBtn = this.root.querySelector('#btn-dpad')!;
+    this.rainbowTimeEl = this.root.querySelector('#rainbow-time')!;
     this.muteToggleBtn = this.root.querySelector('#btn-mute')!;
     this.themeToggleBtn = this.root.querySelector('#btn-theme')!;
     this.pauseToggleBtn = this.root.querySelector('#btn-pause')!;
     this.overlayEl = this.root.querySelector('#game-overlay')!;
+    this.dragHintEl = this.root.querySelector('#drag-hint')!;
+    this.dragIndicatorEl = this.root.querySelector('#drag-indicator')!;
+    this.dragAnchorEl = this.root.querySelector('#drag-anchor')!;
+    this.dragChevronEl = this.root.querySelector('#drag-chevron')!;
     this.toastEl = this.root.querySelector('#toast')!;
   }
 
   private setupSubsystems(): void {
     const canvas = this.root.querySelector<HTMLCanvasElement>('#game-canvas')!;
+    const cabinetOuter = this.root.querySelector<HTMLElement>('#cabinet-outer')!;
+    const cabinet = this.root.querySelector<HTMLElement>('#cabinet')!;
+    const bezelTop = this.root.querySelector<HTMLElement>('#bezel-top')!;
     const boardStage = this.root.querySelector<HTMLElement>('#board-stage')!;
-    const boardFrame = this.root.querySelector<HTMLElement>('#board-frame')!;
-    const dpadPad = this.root.querySelector<HTMLElement>('#dpad-pad')!;
     const rulesBtn = this.root.querySelector<HTMLButtonElement>('#btn-rules')!;
 
     this.renderer = new BoardRenderer(canvas);
-    this.renderer.observe(boardStage);
+    this.renderer.observe(cabinetOuter, {
+      cabinetEl: cabinet,
+      bezelTopEl: bezelTop,
+      dragHintEl: this.dragHintEl,
+      boardStageEl: boardStage,
+    });
 
     this.input = new InputController({
       onFirstGesture: () => this.sound.unlock(),
@@ -207,17 +210,13 @@ export class OvergrowthApp {
     });
 
     this.input.attachKeyboard();
-    this.input.attachSwipeSurface(boardFrame);
-    this.input.attachDpad(dpadPad);
-
-    this.dpadToggleBtn.addEventListener('click', () => {
-      this.sound.unlock();
-      this.dpadEnabled = !this.dpadEnabled;
-      saveDpadPreference(this.dpadEnabled);
-      this.shellEl.dataset.dpad = this.dpadEnabled ? 'true' : 'false';
-      this.dpadToggleBtn.setAttribute('aria-pressed', String(this.dpadEnabled));
-      window.requestAnimationFrame(() => this.renderer.syncNow());
-      this.showToast(this.dpadEnabled ? 'On-screen D-pad ON' : 'Swipe-only mode ON');
+    this.input.attachDragAnywhere(this.root, {
+      canDrag: () => !this.showRules && this.state.status === 'playing',
+      getHeading: () =>
+        this.state.inputQueue.length > 0
+          ? this.state.inputQueue[this.state.inputQueue.length - 1]
+          : this.state.direction,
+      onVisualChange: (visual) => this.updateDragIndicator(visual),
     });
 
     this.muteToggleBtn.addEventListener('click', () => {
@@ -225,9 +224,9 @@ export class OvergrowthApp {
       const nextMuted = !this.sound.isMuted();
       this.sound.setMuted(nextMuted);
       saveMutedPreference(nextMuted);
-      this.muteToggleBtn.textContent = nextMuted ? '🔇' : '🔊';
+      this.muteToggleBtn.innerHTML = pixelIcon(nextMuted ? 'soundOff' : 'soundOn', 16);
       this.muteToggleBtn.setAttribute('aria-pressed', String(nextMuted));
-      this.showToast(nextMuted ? 'Sound muted' : 'Sound enabled');
+      this.showToast(nextMuted ? 'SOUND OFF' : 'SOUND ON');
     });
 
     this.themeToggleBtn.addEventListener('click', () => {
@@ -235,7 +234,13 @@ export class OvergrowthApp {
       const idx = THEME_ORDER.indexOf(this.themeId);
       this.themeId = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
       saveThemePreference(this.themeId);
-      this.showToast(`Theme: ${THEMES[this.themeId].name}`);
+      applyThemeToDocument(THEMES[this.themeId]);
+      this.lastBellySignature = '';
+      this.syncHud();
+      if (this.showRules) {
+        this.renderOverlay();
+      }
+      this.showToast(THEMES[this.themeId].name);
     });
 
     rulesBtn.addEventListener('click', () => {
@@ -253,7 +258,6 @@ export class OvergrowthApp {
       this.togglePause();
     });
 
-    // Auto-pause on tab hide / mobile app switch (pauses Rainbow & Combo timers!)
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state.status === 'playing') {
         this.state.status = 'paused';
@@ -261,6 +265,39 @@ export class OvergrowthApp {
         this.renderOverlay();
       }
     });
+  }
+
+  private updateDragIndicator(visual: DragVisualState): void {
+    if (!visual.active) {
+      this.dragIndicatorEl.classList.remove('active');
+      return;
+    }
+
+    if (!this.hasDraggedInRun) {
+      this.hasDraggedInRun = true;
+      this.dragHintEl.classList.add('faded');
+    }
+
+    this.dragIndicatorEl.classList.add('active');
+    this.dragAnchorEl.style.transform = `translate(${Math.round(visual.anchorX - 5)}px, ${Math.round(visual.anchorY - 5)}px)`;
+
+    let chevronDir = visual.lastDirection;
+    if (!chevronDir) {
+      const dx = visual.currentX - visual.anchorX;
+      const dy = visual.currentY - visual.anchorY;
+      if (Math.hypot(dx, dy) >= 6) {
+        chevronDir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : dy > 0 ? 'DOWN' : 'UP';
+      }
+    }
+
+    if (chevronDir) {
+      const offset = CHEVRON_OFFSET[chevronDir];
+      this.dragChevronEl.classList.add('visible');
+      this.dragChevronEl.innerHTML = CHEVRON_SVG[chevronDir];
+      this.dragChevronEl.style.transform = `translate(${Math.round(visual.anchorX + offset.x - 7)}px, ${Math.round(visual.anchorY + offset.y - 7)}px)`;
+    } else {
+      this.dragChevronEl.classList.remove('visible');
+    }
   }
 
   private handleDirectionInput(dir: Direction): void {
@@ -280,6 +317,9 @@ export class OvergrowthApp {
     this.mode = mode;
     this.showRules = false;
     this.isNewBest = false;
+    this.hasDraggedInRun = false;
+    this.dragHintEl.classList.remove('faded');
+    this.dragIndicatorEl.classList.remove('active');
 
     let dailyDateKey: string | null = null;
     if (mode === 'daily') {
@@ -299,6 +339,7 @@ export class OvergrowthApp {
       rng: this.rng,
     });
     this.lastBellySignature = '';
+    this.lastComboBadgeSig = '';
     this.syncHud();
     this.renderOverlay();
   }
@@ -312,6 +353,7 @@ export class OvergrowthApp {
     }
     if (this.state.status === 'playing') {
       this.state.status = 'paused';
+      this.dragIndicatorEl.classList.remove('active');
       this.syncHud();
       this.renderOverlay();
     } else if (this.state.status === 'paused') {
@@ -329,8 +371,9 @@ export class OvergrowthApp {
   }
 
   private processEvents(events: GameEvent[]): void {
+    const theme = THEMES[this.themeId];
     for (const ev of events) {
-      this.effects.handleEvent(ev);
+      this.effects.handleEvent(ev, theme);
 
       switch (ev.type) {
         case 'apple_eaten':
@@ -351,6 +394,7 @@ export class OvergrowthApp {
           this.sound.playComboExpire();
           break;
         case 'game_over': {
+          this.dragIndicatorEl.classList.remove('active');
           const prevBest = this.bestScore;
           const updatedBest = saveBestScore(
             this.state.mode,
@@ -372,11 +416,11 @@ export class OvergrowthApp {
   }
 
   private syncHud(): void {
+    const theme = THEMES[this.themeId];
     const isRunActive = this.state.status === 'playing' || this.state.status === 'paused';
-    const isEnded = this.state.status === 'gameover' || this.state.status === 'victory';
 
     this.pauseToggleBtn.disabled = !isRunActive;
-    this.pauseToggleBtn.textContent = this.state.status === 'paused' ? '▶' : '⏸';
+    this.pauseToggleBtn.innerHTML = pixelIcon(this.state.status === 'paused' ? 'play' : 'pause', 16);
     this.pauseToggleBtn.title = this.state.status === 'paused' ? 'Resume' : 'Pause';
 
     this.scoreValEl.textContent = this.state.score.toLocaleString();
@@ -384,51 +428,47 @@ export class OvergrowthApp {
     this.bestValEl.textContent = displayBest.toLocaleString();
     this.goldValEl.textContent = String(this.state.armoredTailCount);
 
-    // 7-second Combo countdown bar (active during play/pause, cleared on title/game over)
-    if (isRunActive && this.state.combo > 0 && this.state.comboTimerMs > 0) {
-      const pct = Math.max(0, Math.min(100, (this.state.comboTimerMs / COMBO_WINDOW_MS) * 100));
-      const sec = (this.state.comboTimerMs / 1000).toFixed(1);
-      this.comboBadgeEl.textContent =
-        this.state.combo >= 2 ? `${this.state.combo}x SHATTER!` : `1x COMBO`;
-      this.comboBadgeEl.dataset.level = this.state.combo >= 2 ? 'hot' : '1';
-      this.comboFillEl.style.width = `${pct}%`;
-      this.comboFillEl.dataset.hot = this.state.combo >= 2 ? 'true' : 'false';
-      this.comboTimerEl.textContent = `${sec}s`;
-      this.comboTimerEl.style.color = this.state.combo >= 2 ? '#ffe57f' : '#00e5ff';
-    } else {
-      this.comboBadgeEl.textContent = isEnded
-        ? this.state.maxCombo > 0
-          ? `MAX ${this.state.maxCombo}x COMBO`
-          : 'RUN ENDED'
-        : this.state.mode === 'daily' && this.state.dailyDateKey
-          ? `DAILY ${this.state.dailyDateKey}`
-          : '7s COMBO BAR';
+    if (isRunActive && this.state.combo > 0) {
+      const remaining = Math.max(0, COMBO_APPLE_BUDGET - this.state.applesSinceMatch);
+      const level = this.state.combo >= 2 ? 'hot' : '1';
+      const comboSig = `${this.state.combo}:${remaining}:${level}`;
+      if (comboSig !== this.lastComboBadgeSig) {
+        this.lastComboBadgeSig = comboSig;
+        const pipsHtml = Array.from(
+          { length: COMBO_APPLE_BUDGET },
+          (_, i) => `<span class="combo-pip" data-on="${i < remaining ? 'true' : 'false'}"></span>`,
+        ).join('');
+        this.comboBadgeEl.classList.add('visible');
+        this.comboBadgeEl.dataset.level = level;
+        this.comboBadgeEl.innerHTML = `<span class="combo-mult">${this.state.combo}X</span><span class="combo-pips" aria-hidden="true">${pipsHtml}</span>`;
+      }
+    } else if (this.lastComboBadgeSig !== 'hidden') {
+      this.lastComboBadgeSig = 'hidden';
+      this.comboBadgeEl.classList.remove('visible');
       this.comboBadgeEl.dataset.level = '0';
-      this.comboFillEl.style.width = '0%';
-      this.comboFillEl.dataset.hot = 'false';
-      this.comboTimerEl.textContent = '0.0s';
-      this.comboTimerEl.style.color = '';
+      this.comboBadgeEl.innerHTML = '';
     }
 
-    // Rainbow Apple 12s countdown pill (hidden on title/game over)
     const rainbow = isRunActive ? this.state.apples.find((a) => a.color === 'rainbow') : undefined;
     if (rainbow && rainbow.remainingMs !== null) {
       this.rainbowPillEl.classList.add('visible');
-      this.rainbowPillEl.textContent = `★ RAINBOW ${(rainbow.remainingMs / 1000).toFixed(1)}s`;
+      this.rainbowTimeEl.textContent = (rainbow.remainingMs / 1000).toFixed(1);
     } else {
       this.rainbowPillEl.classList.remove('visible');
     }
 
-    // Belly order preview (hidden before run starts on Title screen)
-    const sig = this.state.status === 'title' ? '__TITLE__' : this.state.belly.join(',');
+    const sig =
+      this.state.status === 'title'
+        ? `__TITLE__:${this.themeId}`
+        : `${this.themeId}:${this.state.belly.join(',')}`;
     if (sig !== this.lastBellySignature) {
       this.lastBellySignature = sig;
       if (this.state.status === 'title') {
         this.bellyStripEl.innerHTML =
-          '<span class="belly-head-tag">BELLY</span><span class="belly-placeholder">Ready — match 3 behind head</span>';
+          '<span class="belly-head-tag">BELLY</span><span class="belly-placeholder">MATCH 3 BEHIND HEAD</span>';
         return;
       }
-      const maxChips = 10;
+      const maxChips = 9;
       const visible = this.state.belly.slice(0, maxChips);
       const frontPrimed =
         visible.length >= 2 &&
@@ -437,12 +477,10 @@ export class OvergrowthApp {
       const chipsHtml = visible
         .map((c: AppleColor, idx: number) => {
           const meta = COLOR_META[c];
-          const bg =
-            c === 'rainbow'
-              ? 'linear-gradient(135deg, #ff3b5c, #00e5ff, #76ff03, #c74dff)'
-              : meta.hex;
+          const token = theme.apples[c];
           const primedClass = frontPrimed && idx < 2 ? ' primed' : '';
-          return `<span class="belly-chip${primedClass}" style="background:${bg}">${shapeSvg(meta.shape, meta.ink, 11)}</span>`;
+          const rainbowClass = c === 'rainbow' ? ' rainbow-chip' : '';
+          return `<span class="belly-chip${primedClass}${rainbowClass}" style="background:${token.fill};border-color:${token.shadow}">${pixelShapeSvg(meta.shape, token.ink, 10)}</span>`;
         })
         .join('');
 
@@ -456,30 +494,33 @@ export class OvergrowthApp {
   }
 
   private renderOverlay(): void {
+    const theme = THEMES[this.themeId];
+
     if (this.showRules) {
       this.overlayEl.classList.remove('hidden');
       const legendHtml = REGULAR_COLORS.map((c) => {
         const meta = COLOR_META[c];
+        const token = theme.apples[c];
         return `
           <div class="legend-item">
-            <span class="belly-chip" style="background:${meta.hex};width:22px;height:22px">${shapeSvg(meta.shape, meta.ink, 13)}</span>
-            <span>${meta.label}</span>
+            <span class="belly-chip legend-chip" style="background:${token.fill};border-color:${token.shadow}">${pixelShapeSvg(meta.shape, token.ink, 12)}</span>
+            <span>${meta.label.toUpperCase()}</span>
           </div>
         `;
       }).join('');
 
       this.overlayEl.innerHTML = `
-        <div class="card">
+        <div class="card card-rules" data-no-drag>
           <h2 class="game-title">HOW TO PLAY</h2>
           <div class="legend-grid">${legendHtml}</div>
           <ul class="rules-list">
-            <li><strong>Front-Loading Belly:</strong> Apples enter right behind your head. Line up <strong>3 matching colors</strong> to pop them!</li>
-            <li><strong>3-into-1 Gold Tail:</strong> A <strong>1x Match-3</strong> fuses into <strong>+1 permanent Gold Tail</strong> scale.</li>
-            <li><strong>7s Combo Streak:</strong> Chain another match within 7 seconds for <strong>2x+ Combo</strong> (150×combo² pts) and <strong>shatter 1 Gold Tail!</strong></li>
-            <li><strong>Rainbow Wildcard:</strong> Spawns every 2 matches for 12s — matches any color (+25 pts).</li>
-            <li><strong>Body Graze:</strong> Skim next to your own body for +5 pts (up to 4 per apple).</li>
+            <li><strong>FRONT BELLY:</strong> Apples enter right behind your head. Line up <strong>3 matching colors</strong> to pop.</li>
+            <li><strong>GOLD TAIL:</strong> A <strong>1X Match-3</strong> fuses into <strong>+1 permanent Gold Tail</strong>.</li>
+            <li><strong>COMBO CHAIN:</strong> Match again within <strong>3 apples</strong> (no timer) for <strong>2X+</strong> (150 x combo^2) and <strong>shatter 1 Gold Tail</strong>.</li>
+            <li><strong>RAINBOW:</strong> Spawns every 2 matches for 12s as a wildcard (+25 pts).</li>
+            <li><strong>GRAZE:</strong> Skim next to your body for +5 pts (4 max per apple).</li>
           </ul>
-          <button class="primary-btn" id="btn-close-rules">Got It</button>
+          <button type="button" class="primary-btn" id="btn-close-rules">GOT IT</button>
         </div>
       `;
       this.overlayEl.querySelector('#btn-close-rules')?.addEventListener('click', () => {
@@ -499,16 +540,17 @@ export class OvergrowthApp {
     if (this.state.status === 'title') {
       const daily = getDailySeedInfo();
       this.overlayEl.innerHTML = `
-        <div class="card">
-          <h1 class="game-title">SNAKE MATCH-3:<br/>OVERGROWTH</h1>
-          <p class="subtitle">Classic 16×16 Snake tension meets Match-3 belly digestion &amp; 7-second Combo Streaks.</p>
+        <div class="card" data-no-drag>
+          <div class="title-kicker">SNAKE MATCH-3</div>
+          <h1 class="game-title">OVERGROWTH</h1>
+          <p class="subtitle">16x16 Snake meets front-loaded Match-3 digestion &amp; untimed Combo Shatters.</p>
           <div class="mode-pills" role="tablist" aria-label="Game mode">
-            <button class="mode-btn ${this.mode === 'overgrowth' ? 'active' : ''}" data-mode="overgrowth">Overgrowth</button>
-            <button class="mode-btn ${this.mode === 'daily' ? 'active' : ''}" data-mode="daily">Daily (${daily.dateKey.slice(5)})</button>
+            <button type="button" class="mode-btn ${this.mode === 'overgrowth' ? 'active' : ''}" data-mode="overgrowth">OVERGROWTH</button>
+            <button type="button" class="mode-btn ${this.mode === 'daily' ? 'active' : ''}" data-mode="daily">DAILY ${daily.dateKey.slice(5)}</button>
           </div>
-          <button class="primary-btn" id="btn-play">Play Now</button>
-          <button class="secondary-btn" id="btn-open-rules">How to Play</button>
-          <p class="controls-hint">Swipe anywhere on board • Slide D-pad (🎮) • Arrow / WASD</p>
+          <button type="button" class="primary-btn" id="btn-play">${pixelIcon('play', 14)}<span>PLAY</span></button>
+          <button type="button" class="secondary-btn" id="btn-open-rules">${pixelIcon('info', 14)}<span>RULES</span></button>
+          <p class="controls-hint">DRAG ANYWHERE / ARROWS / WASD</p>
         </div>
       `;
 
@@ -538,13 +580,13 @@ export class OvergrowthApp {
 
     if (this.state.status === 'paused') {
       this.overlayEl.innerHTML = `
-        <div class="card">
+        <div class="card" data-no-drag>
           <h2 class="game-title">PAUSED</h2>
-          <p class="subtitle">Combo and Rainbow timers are safely paused.</p>
-          <button class="primary-btn" id="btn-resume">Resume</button>
+          <p class="subtitle">Game paused. Rainbow timer is frozen.</p>
+          <button type="button" class="primary-btn" id="btn-resume">${pixelIcon('play', 14)}<span>RESUME</span></button>
           <div class="btn-row">
-            <button class="secondary-btn" id="btn-restart">Restart</button>
-            <button class="secondary-btn" id="btn-pause-rules">Rules</button>
+            <button type="button" class="secondary-btn" id="btn-restart">${pixelIcon('restart', 14)}<span>RETRY</span></button>
+            <button type="button" class="secondary-btn" id="btn-pause-rules">${pixelIcon('info', 14)}<span>RULES</span></button>
           </div>
         </div>
       `;
@@ -563,30 +605,29 @@ export class OvergrowthApp {
       return;
     }
 
-    // Game Over or Victory
     const isVictory = this.state.status === 'victory';
     const reasonText =
       this.state.gameOverReason === 'wall'
-        ? 'Crashed into the arena wall.'
+        ? 'Hit the arena wall.'
         : this.state.gameOverReason === 'self'
-          ? 'Tangled in your own overgrown tail.'
-          : 'You filled every tile of the 16×16 arena!';
+          ? 'Tangled in your own tail.'
+          : 'Filled every tile of the 16x16 arena!';
 
     this.overlayEl.innerHTML = `
-      <div class="card">
-        ${this.isNewBest ? '<span class="new-best-pill">★ New Best Score ★</span>' : ''}
-        <h2 class="game-title">${isVictory ? 'ARENA CONQUERED!' : 'GAME OVER'}</h2>
+      <div class="card" data-no-drag>
+        ${this.isNewBest ? '<span class="new-best-pill">NEW BEST</span>' : ''}
+        <h2 class="game-title">${isVictory ? 'VICTORY' : 'GAME OVER'}</h2>
         <p class="subtitle">${reasonText}</p>
         <div class="stats-grid">
-          <div class="summary-tile"><span>Score</span><span>${this.state.score.toLocaleString()}</span></div>
-          <div class="summary-tile"><span>Max Combo</span><span>${this.state.maxCombo}x</span></div>
-          <div class="summary-tile"><span>Matches</span><span>${this.state.totalMatches}</span></div>
-          <div class="summary-tile"><span>Gold Shattered</span><span>${this.state.goldTailsShattered}</span></div>
+          <div class="summary-tile"><span>SCORE</span><span>${this.state.score.toLocaleString()}</span></div>
+          <div class="summary-tile"><span>MAX COMBO</span><span>${this.state.maxCombo}X</span></div>
+          <div class="summary-tile"><span>MATCHES</span><span>${this.state.totalMatches}</span></div>
+          <div class="summary-tile"><span>SHATTERED</span><span>${this.state.goldTailsShattered}</span></div>
         </div>
-        <button class="primary-btn" id="btn-retry">Play Again</button>
+        <button type="button" class="primary-btn" id="btn-retry">${pixelIcon('restart', 14)}<span>RETRY</span></button>
         <div class="btn-row">
-          <button class="secondary-btn" id="btn-share">Share Score</button>
-          <button class="secondary-btn" id="btn-title">Main Menu</button>
+          <button type="button" class="secondary-btn" id="btn-share">${pixelIcon('share', 14)}<span>SHARE</span></button>
+          <button type="button" class="secondary-btn" id="btn-title">${pixelIcon('menu', 14)}<span>MENU</span></button>
         </div>
       </div>
     `;
@@ -598,6 +639,8 @@ export class OvergrowthApp {
 
     this.overlayEl.querySelector('#btn-title')?.addEventListener('click', () => {
       this.sound.unlock();
+      this.hasDraggedInRun = false;
+      this.dragHintEl.classList.remove('faded');
       this.state = createInitialState({ mode: this.mode, status: 'title', rng: mathRng });
       this.effects.clear();
       this.lastBellySignature = '';
@@ -613,29 +656,28 @@ export class OvergrowthApp {
   private async shareResult(): Promise<void> {
     const modeLabel =
       this.state.mode === 'daily' && this.state.dailyDateKey
-        ? `Daily ${this.state.dailyDateKey}`
-        : 'Overgrowth';
+        ? `DAILY ${this.state.dailyDateKey}`
+        : 'OVERGROWTH';
     const text = [
-      `🐍 SNAKE MATCH-3: OVERGROWTH (${modeLabel})`,
-      `🏆 Score: ${this.state.score.toLocaleString()}`,
-      `🔥 Max Combo: ${this.state.maxCombo}x | ✨ Matches: ${this.state.totalMatches}`,
-      `🛡️ Gold Tail Shattered: ${this.state.goldTailsShattered} | 🍎 Apples: ${this.state.applesEaten}`,
+      `SNAKE MATCH-3: OVERGROWTH (${modeLabel})`,
+      `SCORE: ${this.state.score.toLocaleString()}`,
+      `MAX COMBO: ${this.state.maxCombo}X | MATCHES: ${this.state.totalMatches}`,
+      `GOLD SHATTERED: ${this.state.goldTailsShattered} | APPLES: ${this.state.applesEaten}`,
     ].join('\n');
 
-    try {
-      if (navigator.share) {
+    if (navigator.share) {
+      try {
         await navigator.share({ title: 'SNAKE MATCH-3: OVERGROWTH', text });
         return;
+      } catch {
       }
-    } catch {
-      // Fall back to clipboard
     }
 
     try {
       await navigator.clipboard.writeText(text);
-      this.showToast('Result copied to clipboard!');
+      this.showToast('COPIED TO CLIPBOARD');
     } catch {
-      this.showToast('Score ready to share!');
+      this.showToast('SCORE READY');
     }
   }
 
@@ -645,7 +687,7 @@ export class OvergrowthApp {
     window.clearTimeout(this.toastTimeout);
     this.toastTimeout = window.setTimeout(() => {
       this.toastEl.classList.remove('visible');
-    }, 1800);
+    }, 1600);
   }
 
   private startLoop(): void {

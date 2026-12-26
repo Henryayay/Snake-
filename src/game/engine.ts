@@ -1,7 +1,7 @@
 import {
   ACTIVE_REGULAR_APPLES,
   BASE_TICK_MS,
-  COMBO_WINDOW_MS,
+  COMBO_APPLE_BUDGET,
   GRID_SIZE,
   HITSTOP_1X_MS,
   HITSTOP_COMBO_MS,
@@ -160,7 +160,7 @@ export function createInitialState(
     score: 0,
     combo: 0,
     maxCombo: 0,
-    comboTimerMs: 0,
+    applesSinceMatch: 0,
     hitstopMs: 0,
     tickMs: BASE_TICK_MS,
     tickAccumulatorMs: 0,
@@ -271,9 +271,10 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
       points: eatPoints,
     });
 
-    // Resolve Match-3 digestion (supports chain combos if collapsing segments form another match)
+    let matchedThisTick = false;
     let match = findBellyMatch(state.belly);
     while (match !== null) {
+      matchedThisTick = true;
       const matchedPositions = state.segments
         .slice(1 + match.start, 1 + match.start + match.length)
         .map((p) => ({ ...p }));
@@ -281,12 +282,8 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
       state.belly.splice(match.start, match.length);
       state.totalMatches += 1;
 
-      if (state.comboTimerMs > 0) {
-        state.combo += 1;
-      } else {
-        state.combo = 1;
-      }
-      state.comboTimerMs = COMBO_WINDOW_MS;
+      state.combo += 1;
+      state.applesSinceMatch = 0;
       if (state.combo > state.maxCombo) {
         state.maxCombo = state.combo;
       }
@@ -301,17 +298,14 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
       let goldShatteredPos: Point | null = null;
 
       if (state.combo === 1) {
-        // 1x Match-3 fuses 3 belly segments into +1 permanent Gold Tail scale
         state.armoredTailCount += 1;
         goldAdded = true;
       } else if (state.armoredTailCount > 0) {
-        // 2x+ Combo shatters & removes 1 permanent Gold Tail scale
         goldShatteredPos = { ...state.segments[state.segments.length - 1] };
         state.armoredTailCount -= 1;
         state.goldTailsShattered += 1;
       }
 
-      // Trim physical tail to match exact head + belly + gold tail length
       const targetLength = 1 + state.belly.length + state.armoredTailCount;
       while (state.segments.length > targetLength) {
         state.segments.pop();
@@ -345,7 +339,16 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
       match = findBellyMatch(state.belly);
     }
 
-    // Keep 2 random regular apples on the board
+    if (!matchedThisTick && state.combo > 0) {
+      state.applesSinceMatch += 1;
+      if (state.applesSinceMatch >= COMBO_APPLE_BUDGET) {
+        const previousCombo = state.combo;
+        state.combo = 0;
+        state.applesSinceMatch = 0;
+        events.push({ type: 'combo_expired', previousCombo });
+      }
+    }
+
     maintainRegularApples(state, rng);
 
     // Check full-board victory
@@ -391,23 +394,11 @@ export function advanceSimulation(
   const clampedDt = Math.min(dtMs, 250);
   state.elapsedMs += clampedDt;
 
-  // Hitstop freeze-frame pauses ticks and countdowns briefly for arcade impact
   if (state.hitstopMs > 0) {
     state.hitstopMs = Math.max(0, state.hitstopMs - clampedDt);
     return events;
   }
 
-  // Update 7-second combo countdown bar
-  if (state.comboTimerMs > 0) {
-    state.comboTimerMs = Math.max(0, state.comboTimerMs - clampedDt);
-    if (state.comboTimerMs === 0 && state.combo > 0) {
-      const previousCombo = state.combo;
-      state.combo = 0;
-      events.push({ type: 'combo_expired', previousCombo });
-    }
-  }
-
-  // Update Rainbow apple 12-second timer (pauses automatically when game is paused)
   for (let i = state.apples.length - 1; i >= 0; i--) {
     const apple = state.apples[i];
     if (apple.color === 'rainbow' && apple.remainingMs !== null) {
@@ -419,7 +410,6 @@ export function advanceSimulation(
     }
   }
 
-  // Step discrete movement ticks
   state.tickAccumulatorMs += clampedDt;
   while (state.tickAccumulatorMs >= state.tickMs && state.status === 'playing') {
     state.tickAccumulatorMs -= state.tickMs;

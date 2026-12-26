@@ -34,7 +34,7 @@ export interface GameState {
   score: number;
   combo: number;
   maxCombo: number;
-  comboTimerMs: number;
+  applesSinceMatch: number;
   hitstopMs: number;
   tickMs: number;
   tickAccumulatorMs: number;

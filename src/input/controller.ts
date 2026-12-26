@@ -1,5 +1,5 @@
-import { SWIPE_THRESHOLD_PX } from '../game/constants';
 import type { Direction } from '../game/types';
+import { DragSteeringTracker, type DragVisualState } from './gesture';
 
 export interface InputCallbacks {
   onDirection: (dir: Direction) => void;
@@ -8,15 +8,17 @@ export interface InputCallbacks {
   onFirstGesture: () => void;
 }
 
+export interface DragSurfaceOptions {
+  canDrag?: () => boolean;
+  getHeading?: () => Direction;
+  onVisualChange?: (state: DragVisualState) => void;
+}
+
+const INTERACTIVE_SELECTOR = 'button, a, input, [data-no-drag]';
+
 export class InputController {
   private callbacks: InputCallbacks;
   private cleanups: Array<() => void> = [];
-  private swipeActive = false;
-  private swipeTouchId: number | null = null;
-  private anchorX = 0;
-  private anchorY = 0;
-  private activeDpadDir: Direction | null = null;
-  private dpadButtons = new Map<Direction, HTMLElement>();
 
   constructor(callbacks: InputCallbacks) {
     this.callbacks = callbacks;
@@ -55,214 +57,80 @@ export class InputController {
     this.cleanups.push(() => window.removeEventListener('keydown', onKeyDown));
   }
 
-  /**
-   * Direct continuous swipe steering on the board canvas:
-   * 20px drag threshold with immediate anchor reset for single-finger L/U-turns.
-   */
-  public attachSwipeSurface(surface: HTMLElement): void {
-    const handleMovePoint = (clientX: number, clientY: number) => {
-      const dx = clientX - this.anchorX;
-      const dy = clientY - this.anchorY;
-      const absX = Math.abs(dx);
-      const absY = Math.abs(dy);
+  public attachDragAnywhere(surface: HTMLElement, options?: DragSurfaceOptions): void {
+    const tracker = new DragSteeringTracker();
+    let activePointerId: number | null = null;
 
-      if (absX < SWIPE_THRESHOLD_PX && absY < SWIPE_THRESHOLD_PX) {
+    const finishDrag = () => {
+      if (activePointerId === null) return;
+      activePointerId = null;
+      options?.onVisualChange?.(tracker.end());
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (!e.isPrimary) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      this.callbacks.onFirstGesture();
+
+      const target = e.target as Element | null;
+      if (target?.closest(INTERACTIVE_SELECTOR)) return;
+      if (options?.canDrag && !options.canDrag()) return;
+
+      activePointerId = e.pointerId;
+      const visual = tracker.start(e.clientX, e.clientY, e.timeStamp);
+      options?.onVisualChange?.(visual);
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+
+      if (options?.canDrag && !options.canDrag()) {
+        finishDrag();
         return;
       }
 
-      const dir: Direction = absX >= absY ? (dx > 0 ? 'RIGHT' : 'LEFT') : dy > 0 ? 'DOWN' : 'UP';
-      // Reset anchor to current touch point for continuous single-finger turns
-      this.anchorX = clientX;
-      this.anchorY = clientY;
-      this.callbacks.onDirection(dir);
-    };
+      if (e.cancelable) e.preventDefault();
 
-    const onTouchStart = (e: TouchEvent) => {
-      this.callbacks.onFirstGesture();
-      if (e.changedTouches.length === 0) return;
-      e.preventDefault();
-      const touch = e.changedTouches[0];
-      this.swipeTouchId = touch.identifier;
-      this.swipeActive = true;
-      this.anchorX = touch.clientX;
-      this.anchorY = touch.clientY;
-    };
+      const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
+      const samples = coalesced.length > 0 ? coalesced : [e];
+      let latestVisual = tracker.getState();
 
-    const onTouchMove = (e: TouchEvent) => {
-      if (!this.swipeActive || this.swipeTouchId === null) return;
-      e.preventDefault();
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        const touch = e.changedTouches[i];
-        if (touch.identifier === this.swipeTouchId) {
-          handleMovePoint(touch.clientX, touch.clientY);
-          break;
+      for (const sample of samples) {
+        const heading = options?.getHeading?.() ?? null;
+        const { direction, visual } = tracker.move(
+          sample.clientX,
+          sample.clientY,
+          sample.timeStamp,
+          heading,
+        );
+        latestVisual = visual;
+        if (direction) {
+          this.callbacks.onDirection(direction);
         }
       }
+
+      options?.onVisualChange?.(latestVisual);
     };
 
-    const onTouchEnd = (e: TouchEvent) => {
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        if (e.changedTouches[i].identifier === this.swipeTouchId) {
-          this.swipeActive = false;
-          this.swipeTouchId = null;
-          break;
-        }
-      }
+    const onPointerEnd = (e: PointerEvent) => {
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      finishDrag();
     };
 
-    // Mouse drag support for desktop playtesting
-    let mouseDown = false;
-    const onMouseDown = (e: MouseEvent) => {
-      if (e.button !== 0) return;
-      this.callbacks.onFirstGesture();
-      mouseDown = true;
-      this.anchorX = e.clientX;
-      this.anchorY = e.clientY;
-    };
-    const onMouseMove = (e: MouseEvent) => {
-      if (!mouseDown) return;
-      handleMovePoint(e.clientX, e.clientY);
-    };
-    const onMouseUp = () => {
-      mouseDown = false;
-    };
-
-    surface.addEventListener('touchstart', onTouchStart, { passive: false });
-    surface.addEventListener('touchmove', onTouchMove, { passive: false });
-    surface.addEventListener('touchend', onTouchEnd, { passive: true });
-    surface.addEventListener('touchcancel', onTouchEnd, { passive: true });
-    surface.addEventListener('mousedown', onMouseDown);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+    surface.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
+    window.addEventListener('blur', finishDrag);
 
     this.cleanups.push(() => {
-      surface.removeEventListener('touchstart', onTouchStart);
-      surface.removeEventListener('touchmove', onTouchMove);
-      surface.removeEventListener('touchend', onTouchEnd);
-      surface.removeEventListener('touchcancel', onTouchEnd);
-      surface.removeEventListener('mousedown', onMouseDown);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-    });
-  }
-
-  /**
-   * Slideable on-screen D-pad supporting touchstart + touchmove hit-testing
-   * so thumbs can glide across directions without lifting.
-   */
-  public attachDpad(container: HTMLElement): void {
-    this.dpadButtons.clear();
-    const buttons = container.querySelectorAll<HTMLElement>('[data-dir]');
-    buttons.forEach((btn) => {
-      const dir = btn.dataset.dir as Direction | undefined;
-      if (dir) {
-        this.dpadButtons.set(dir, btn);
-      }
-    });
-
-    const setActiveVisual = (dir: Direction | null) => {
-      this.dpadButtons.forEach((btn, key) => {
-        btn.dataset.active = key === dir ? 'true' : 'false';
-      });
-    };
-
-    const resolveDirFromPoint = (clientX: number, clientY: number): Direction | null => {
-      const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
-      const directBtn = el?.closest<HTMLElement>('[data-dir]');
-      if (directBtn && container.contains(directBtn)) {
-        return (directBtn.dataset.dir as Direction) ?? null;
-      }
-
-      // Radial fallback inside D-pad bounds so sliding slightly off-button stays responsive
-      const rect = container.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = clientX - cx;
-      const dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
-      if (dist < rect.width * 0.14 || dist > rect.width * 0.72) {
-        return null;
-      }
-      return Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'RIGHT' : 'LEFT') : dy > 0 ? 'DOWN' : 'UP';
-    };
-
-    const triggerPoint = (clientX: number, clientY: number, forceTrigger: boolean) => {
-      const dir = resolveDirFromPoint(clientX, clientY);
-      setActiveVisual(dir);
-      if (dir && (forceTrigger || dir !== this.activeDpadDir)) {
-        this.activeDpadDir = dir;
-        this.callbacks.onDirection(dir);
-      }
-    };
-
-    const onTouchStart = (e: TouchEvent) => {
-      this.callbacks.onFirstGesture();
-      if (e.changedTouches.length === 0) return;
-      e.preventDefault();
-      const touch = e.changedTouches[0];
-      triggerPoint(touch.clientX, touch.clientY, true);
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (e.changedTouches.length === 0) return;
-      e.preventDefault();
-      const touch = e.changedTouches[0];
-      triggerPoint(touch.clientX, touch.clientY, false);
-    };
-
-    const onTouchEnd = () => {
-      this.activeDpadDir = null;
-      setActiveVisual(null);
-    };
-
-    let mousePressed = false;
-    const onMouseDown = (e: MouseEvent) => {
-      if (e.button !== 0) return;
-      this.callbacks.onFirstGesture();
-      e.preventDefault();
-      mousePressed = true;
-      triggerPoint(e.clientX, e.clientY, true);
-    };
-    const onMouseMove = (e: MouseEvent) => {
-      if (!mousePressed) return;
-      triggerPoint(e.clientX, e.clientY, false);
-    };
-    const onMouseUp = () => {
-      if (!mousePressed) return;
-      mousePressed = false;
-      this.activeDpadDir = null;
-      setActiveVisual(null);
-    };
-
-    // Keyboard activation support for semantic D-pad <button> elements
-    const onClick = (e: MouseEvent) => {
-      if (e.detail !== 0) return; // mouse/touch already handled via mousedown/touchstart
-      const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-dir]');
-      const dir = btn?.dataset.dir as Direction | undefined;
-      if (dir) {
-        this.callbacks.onFirstGesture();
-        this.callbacks.onDirection(dir);
-      }
-    };
-
-    container.addEventListener('touchstart', onTouchStart, { passive: false });
-    container.addEventListener('touchmove', onTouchMove, { passive: false });
-    container.addEventListener('touchend', onTouchEnd, { passive: true });
-    container.addEventListener('touchcancel', onTouchEnd, { passive: true });
-    container.addEventListener('mousedown', onMouseDown);
-    container.addEventListener('click', onClick);
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-
-    this.cleanups.push(() => {
-      container.removeEventListener('touchstart', onTouchStart);
-      container.removeEventListener('touchmove', onTouchMove);
-      container.removeEventListener('touchend', onTouchEnd);
-      container.removeEventListener('touchcancel', onTouchEnd);
-      container.removeEventListener('mousedown', onMouseDown);
-      container.removeEventListener('click', onClick);
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
+      finishDrag();
+      surface.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
+      window.removeEventListener('blur', finishDrag);
     });
   }
 

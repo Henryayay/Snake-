@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BASE_TICK_MS,
-  COMBO_WINDOW_MS,
+  COMBO_APPLE_BUDGET,
   GRID_SIZE,
   HITSTOP_1X_MS,
   HITSTOP_COMBO_MS,
@@ -150,60 +150,118 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
 
     expect(state.score).toBe(10 + 150);
     expect(state.combo).toBe(1);
-    expect(state.comboTimerMs).toBe(COMBO_WINDOW_MS);
+    expect(state.applesSinceMatch).toBe(0);
     expect(state.hitstopMs).toBe(HITSTOP_1X_MS);
     expect(state.belly).toEqual(['cyan']);
     expect(state.armoredTailCount).toBe(1);
-    // 1 head + 1 belly + 1 gold tail = 3 segments (net +1 permanent tail from 3 apples)
     expect(state.segments.length).toBe(3);
     expect(events.some((e) => e.type === 'match_pop' && e.goldAdded)).toBe(true);
-    // Still maintains 2 regular apples on board
     expect(state.apples.filter((a) => a.color !== 'rainbow').length).toBe(2);
   });
 
-  it('2x+ Combo pays 150*combo^2, shatters 1 Gold Tail, applies 140ms hitstop, and spawns Rainbow every 2 matches', () => {
+  it('never expires an active combo with elapsed time alone', () => {
+    const state = makePlayingState();
+    state.combo = 2;
+    state.applesSinceMatch = 1;
+    state.tickMs = 100_000;
+
+    let expired = false;
+    for (let i = 0; i < 80; i++) {
+      const ev = advanceSimulation(state, 200, createMulberry32(3));
+      if (ev.some((e) => e.type === 'combo_expired')) expired = true;
+    }
+
+    expect(expired).toBe(false);
+    expect(state.combo).toBe(2);
+    expect(state.applesSinceMatch).toBe(1);
+  });
+
+  it('chains 2x+ Combo within 3 apples, pays 600 pts, shatters 1 Gold Tail, resets applesSinceMatch, and spawns Rainbow every 2 matches', () => {
     const state = makePlayingState();
     state.segments = [
-      { x: 7, y: 8 },
-      { x: 6, y: 8 },
       { x: 5, y: 8 },
       { x: 4, y: 8 },
       { x: 3, y: 8 },
+      { x: 2, y: 8 },
+      { x: 1, y: 8 },
     ];
-    state.belly = ['cyan', 'cyan'];
+    state.belly = ['lime', 'cyan'];
     state.armoredTailCount = 2;
     state.combo = 1;
-    state.comboTimerMs = 4000;
+    state.applesSinceMatch = 0;
     state.totalMatches = 1;
     state.direction = 'RIGHT';
     state.apples = [
-      { id: 1, pos: { x: 8, y: 8 }, color: 'cyan', remainingMs: null, spawnedAtMs: 0 },
-      { id: 2, pos: { x: 0, y: 0 }, color: 'lime', remainingMs: null, spawnedAtMs: 0 },
+      { id: 1, pos: { x: 6, y: 8 }, color: 'violet', remainingMs: null, spawnedAtMs: 0 },
+      { id: 2, pos: { x: 7, y: 8 }, color: 'violet', remainingMs: null, spawnedAtMs: 0 },
+      { id: 3, pos: { x: 8, y: 8 }, color: 'violet', remainingMs: null, spawnedAtMs: 0 },
     ];
 
-    const events = stepTick(state, createMulberry32(11));
+    stepTick(state, createMulberry32(11));
+    expect(state.combo).toBe(1);
+    expect(state.applesSinceMatch).toBe(1);
+
+    stepTick(state, createMulberry32(12));
+    expect(state.combo).toBe(1);
+    expect(state.applesSinceMatch).toBe(2);
+
+    const scoreBeforeMatch = state.score;
+    const events = stepTick(state, createMulberry32(13));
 
     expect(state.combo).toBe(2);
-    expect(state.score).toBe(10 + computeMatchScore(2));
+    expect(state.applesSinceMatch).toBe(0);
+    expect(state.score - scoreBeforeMatch).toBe(10 + computeMatchScore(2));
     expect(computeMatchScore(2)).toBe(600);
     expect(computeMatchScore(3)).toBe(1350);
     expect(computeMatchScore(4)).toBe(2400);
     expect(state.hitstopMs).toBe(HITSTOP_COMBO_MS);
     expect(state.armoredTailCount).toBe(1);
     expect(state.goldTailsShattered).toBe(1);
-    expect(state.segments.length).toBe(2); // head + 0 belly + 1 remaining gold tail
+    expect(state.segments.length).toBe(4);
 
-    // 2nd total match spawns the 3rd Rainbow apple with 12s timer
     const rainbow = state.apples.find((a) => a.color === 'rainbow');
     expect(rainbow).toBeDefined();
     expect(rainbow?.remainingMs).toBe(RAINBOW_LIFETIME_MS);
     expect(events.some((e) => e.type === 'rainbow_spawned')).toBe(true);
   });
 
-  it('pauses Rainbow apple and Combo timers when paused, and expires them during active play', () => {
+  it('resets combo and emits combo_expired after eating 3 apples without matching', () => {
     const state = makePlayingState();
+    state.segments = [
+      { x: 4, y: 8 },
+      { x: 3, y: 8 },
+      { x: 2, y: 8 },
+    ];
+    state.belly = ['red', 'cyan'];
     state.combo = 2;
-    state.comboTimerMs = 7000;
+    state.applesSinceMatch = 0;
+    state.direction = 'RIGHT';
+    state.apples = [
+      { id: 1, pos: { x: 5, y: 8 }, color: 'lime', remainingMs: null, spawnedAtMs: 0 },
+      { id: 2, pos: { x: 6, y: 8 }, color: 'violet', remainingMs: null, spawnedAtMs: 0 },
+      { id: 3, pos: { x: 7, y: 8 }, color: 'red', remainingMs: null, spawnedAtMs: 0 },
+    ];
+
+    expect(COMBO_APPLE_BUDGET).toBe(3);
+
+    const ev1 = stepTick(state, createMulberry32(21));
+    expect(state.combo).toBe(2);
+    expect(state.applesSinceMatch).toBe(1);
+    expect(ev1.some((e) => e.type === 'combo_expired')).toBe(false);
+
+    const ev2 = stepTick(state, createMulberry32(22));
+    expect(state.combo).toBe(2);
+    expect(state.applesSinceMatch).toBe(2);
+    expect(ev2.some((e) => e.type === 'combo_expired')).toBe(false);
+
+    const ev3 = stepTick(state, createMulberry32(23));
+    expect(state.combo).toBe(0);
+    expect(state.applesSinceMatch).toBe(0);
+    expect(ev3).toContainEqual({ type: 'combo_expired', previousCombo: 2 });
+  });
+
+  it('pauses Rainbow apple 12s timer when paused and expires it during active play', () => {
+    const state = makePlayingState();
     state.apples.push({
       id: 99,
       pos: { x: 1, y: 1 },
@@ -212,23 +270,17 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
       spawnedAtMs: 0,
     });
 
-    // While paused, timers must not advance
     state.status = 'paused';
     advanceSimulation(state, 5000, createMulberry32(3));
-    expect(state.comboTimerMs).toBe(7000);
     expect(state.apples.find((a) => a.color === 'rainbow')?.remainingMs).toBe(12000);
 
-    // Resume and tick past 7s (in small frames so snake doesn't hit wall — keep snake looping or check timer directly)
     state.status = 'playing';
-    state.tickMs = 100_000; // isolate timer behavior without moving into wall
+    state.tickMs = 100_000;
     for (let i = 0; i < 35; i++) {
       advanceSimulation(state, 200, createMulberry32(3));
     }
-    expect(state.comboTimerMs).toBe(0);
-    expect(state.combo).toBe(0);
     expect(state.apples.find((a) => a.color === 'rainbow')?.remainingMs).toBe(5000);
 
-    // Advance another 5s to expire Rainbow
     let expired = false;
     for (let i = 0; i < 25; i++) {
       const ev = advanceSimulation(state, 200, createMulberry32(3));

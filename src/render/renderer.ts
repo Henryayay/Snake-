@@ -2,30 +2,22 @@ import {
   COLOR_META,
   GRID_SIZE,
   RAINBOW_LIFETIME_MS,
+  REGULAR_COLORS,
   type AppleColor,
   type ShapeKind,
 } from '../game/constants';
 import type { Apple, Direction, GameState, Point } from '../game/types';
-import type { ThemePalette } from '../ui/storage';
+import type { AppleVisualToken, ThemeDefinition } from '../ui/themes';
 import type { EffectsManager } from './effects';
 
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-): void {
-  const radius = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
-  ctx.closePath();
+export interface BoardLayoutRefs {
+  cabinetEl: HTMLElement;
+  bezelTopEl: HTMLElement;
+  dragHintEl: HTMLElement;
+  boardStageEl: HTMLElement;
 }
+
+const QUADRANT_TICKS = [4, 8, 12] as const;
 
 export function drawColorblindShape(
   ctx: CanvasRenderingContext2D,
@@ -37,51 +29,53 @@ export function drawColorblindShape(
 ): void {
   ctx.save();
   ctx.fillStyle = fill;
-  ctx.beginPath();
 
   switch (shape) {
     case 'diamond': {
-      ctx.moveTo(cx, cy - r * 1.08);
-      ctx.lineTo(cx + r * 0.96, cy);
-      ctx.lineTo(cx, cy + r * 1.08);
-      ctx.lineTo(cx - r * 0.96, cy);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(cx), Math.round(cy - r * 1.05));
+      ctx.lineTo(Math.round(cx + r * 0.95), Math.round(cy));
+      ctx.lineTo(Math.round(cx), Math.round(cy + r * 1.05));
+      ctx.lineTo(Math.round(cx - r * 0.95), Math.round(cy));
       ctx.closePath();
+      ctx.fill();
       break;
     }
     case 'circle': {
-      ctx.arc(cx, cy, r * 0.85, 0, Math.PI * 2);
+      const u = Math.max(1, Math.round(r * 0.45));
+      const x = Math.round(cx);
+      const y = Math.round(cy);
+      ctx.fillRect(x - u, y - u * 2, u * 2, u * 4);
+      ctx.fillRect(x - u * 2, y - u, u * 4, u * 2);
       break;
     }
     case 'triangle': {
-      ctx.moveTo(cx, cy - r * 1.0);
-      ctx.lineTo(cx + r * 0.98, cy + r * 0.82);
-      ctx.lineTo(cx - r * 0.98, cy + r * 0.82);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(cx), Math.round(cy - r * 0.96));
+      ctx.lineTo(Math.round(cx + r * 0.96), Math.round(cy + r * 0.84));
+      ctx.lineTo(Math.round(cx - r * 0.96), Math.round(cy + r * 0.84));
       ctx.closePath();
+      ctx.fill();
       break;
     }
     case 'square': {
-      const s = r * 1.48;
-      drawRoundedRect(ctx, cx - s / 2, cy - s / 2, s, s, r * 0.22);
+      const s = Math.max(2, Math.round(r * 1.48));
+      ctx.fillRect(Math.round(cx - s / 2), Math.round(cy - s / 2), s, s);
       break;
     }
     case 'star': {
-      const spikes = 5;
-      const outerR = r * 1.12;
-      const innerR = r * 0.5;
-      for (let i = 0; i < spikes * 2; i++) {
-        const rad = i % 2 === 0 ? outerR : innerR;
-        const angle = (Math.PI * i) / spikes - Math.PI / 2;
-        const px = cx + Math.cos(angle) * rad;
-        const py = cy + Math.sin(angle) * rad;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
+      const arm = Math.max(2, Math.round(r * 1.15));
+      const thick = Math.max(2, Math.round(r * 0.46));
+      const core = Math.max(2, Math.round(r * 0.84));
+      const x = Math.round(cx);
+      const y = Math.round(cy);
+      ctx.fillRect(x - Math.floor(thick / 2), y - arm, thick, arm * 2);
+      ctx.fillRect(x - arm, y - Math.floor(thick / 2), arm * 2, thick);
+      ctx.fillRect(x - Math.floor(core / 2), y - Math.floor(core / 2), core, core);
       break;
     }
   }
 
-  ctx.fill();
   ctx.restore();
 }
 
@@ -102,10 +96,37 @@ export class BoardRenderer {
     this.ctx = ctx;
   }
 
-  public observe(container: HTMLElement): void {
+  public observe(measureEl: HTMLElement, layout?: BoardLayoutRefs): void {
     const syncSize = () => {
-      const rect = container.getBoundingClientRect();
-      const target = Math.max(180, Math.floor(Math.min(rect.width, rect.height)));
+      let target = 0;
+
+      if (layout) {
+        const isLandscapeSplit = window.getComputedStyle(layout.cabinetEl).display === 'contents';
+        if (isLandscapeSplit) {
+          layout.cabinetEl.style.width = '';
+          const stageRect = layout.boardStageEl.getBoundingClientRect();
+          const raw = Math.floor(Math.min(stageRect.width - 4, stageRect.height - 4));
+          target = Math.max(192, Math.floor(raw / GRID_SIZE) * GRID_SIZE);
+        } else {
+          const outerRect = measureEl.getBoundingClientRect();
+          const topH = layout.bezelTopEl.offsetHeight;
+          const hintH = layout.dragHintEl.offsetHeight;
+          const availW = outerRect.width - 4;
+          const availH = outerRect.height - topH - hintH - 16;
+          const raw = Math.floor(Math.min(availW, availH));
+          if (raw > 0) {
+            const snapped = Math.max(192, Math.floor(raw / GRID_SIZE) * GRID_SIZE);
+            layout.cabinetEl.style.width = `${snapped + 4}px`;
+            target = snapped;
+          }
+        }
+      } else {
+        const rect = measureEl.getBoundingClientRect();
+        const raw = Math.floor(Math.min(rect.width, rect.height));
+        target = Math.max(192, Math.floor(raw / GRID_SIZE) * GRID_SIZE);
+      }
+
+      target = Math.max(192, target);
       if (target <= 0) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -128,7 +149,10 @@ export class BoardRenderer {
     this.resizeHandler = syncSize;
     syncSize();
     this.resizeObserver = new ResizeObserver(() => syncSize());
-    this.resizeObserver.observe(container);
+    this.resizeObserver.observe(measureEl);
+    if (layout) {
+      this.resizeObserver.observe(layout.boardStageEl);
+    }
     window.addEventListener('resize', syncSize);
   }
 
@@ -148,7 +172,7 @@ export class BoardRenderer {
   public render(
     state: GameState,
     effects: EffectsManager,
-    theme: ThemePalette,
+    theme: ThemeDefinition,
     nowMs: number,
   ): void {
     const ctx = this.ctx;
@@ -158,34 +182,27 @@ export class BoardRenderer {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    // Subtle screen shake
     if (effects.shakeTimeMs > 0 && effects.shakeMagnitude > 0) {
       const ratio = effects.shakeTimeMs / 220;
       const amp = effects.shakeMagnitude * Math.min(1, ratio);
-      const sx = (Math.random() * 2 - 1) * amp;
-      const sy = (Math.random() * 2 - 1) * amp;
+      const sx = Math.round((Math.random() * 2 - 1) * amp);
+      const sy = Math.round((Math.random() * 2 - 1) * amp);
       ctx.translate(sx, sy);
     }
 
-    // 1. Background checkerboard + grid
     this.drawBoard(ctx, size, tile, theme, state, nowMs);
 
-    // 2. Apples
     for (const apple of state.apples) {
-      this.drawApple(ctx, apple, tile, nowMs);
+      this.drawApple(ctx, apple, tile, theme, nowMs);
     }
 
-    // 3. Snake (interpolated for silky 60-120fps movement)
     const interp =
       state.status === 'playing' && state.hitstopMs <= 0
         ? Math.min(1, state.tickAccumulatorMs / Math.max(1, state.tickMs))
         : 1;
     this.drawSnake(ctx, state, tile, theme, interp, nowMs);
+    this.drawEffects(ctx, effects, tile, theme);
 
-    // 4. Shockwaves & Particles
-    this.drawEffects(ctx, effects, tile);
-
-    // 5. Impact flash
     if (effects.flashAlpha > 0) {
       ctx.fillStyle = effects.flashColor;
       ctx.globalAlpha = effects.flashAlpha;
@@ -200,115 +217,146 @@ export class BoardRenderer {
     ctx: CanvasRenderingContext2D,
     size: number,
     tile: number,
-    theme: ThemePalette,
+    theme: ThemeDefinition,
     state: GameState,
     nowMs: number,
   ): void {
-    ctx.fillStyle = theme.boardBg;
+    ctx.fillStyle = theme.board.bg;
     ctx.fillRect(0, 0, size, size);
 
-    ctx.fillStyle = theme.boardAlt;
+    ctx.fillStyle = theme.board.alt;
     for (let y = 0; y < GRID_SIZE; y++) {
+      const y0 = Math.floor(y * tile);
+      const y1 = Math.floor((y + 1) * tile);
       for (let x = 0; x < GRID_SIZE; x++) {
         if ((x + y) % 2 === 1) {
-          ctx.fillRect(x * tile, y * tile, tile, tile);
+          const x0 = Math.floor(x * tile);
+          const x1 = Math.floor((x + 1) * tile);
+          ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
         }
       }
     }
 
-    ctx.strokeStyle = theme.gridLine;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = 1; i < GRID_SIZE; i++) {
-      const pos = Math.round(i * tile) + 0.5;
-      ctx.moveTo(pos, 0);
-      ctx.lineTo(pos, size);
-      ctx.moveTo(0, pos);
-      ctx.lineTo(size, pos);
+    ctx.fillStyle = theme.board.gridTick;
+    for (const gx of QUADRANT_TICKS) {
+      const px = Math.round(gx * tile);
+      for (const gy of QUADRANT_TICKS) {
+        const py = Math.round(gy * tile);
+        ctx.fillRect(px - 2, py, 5, 1);
+        ctx.fillRect(px, py - 2, 1, 5);
+      }
     }
-    ctx.stroke();
 
-    // Combo aura rim when a Combo Streak is active
-    if (state.combo > 0 && state.comboTimerMs > 0) {
-      const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.01);
-      const borderColor = state.combo >= 2 ? `rgba(255, 213, 79, ${0.28 + pulse * 0.25})` : `rgba(0, 229, 255, ${0.18 + pulse * 0.18})`;
+    if (state.combo > 0) {
+      const pulseOn = Math.floor(nowMs / 180) % 2 === 0;
+      const borderColor = state.combo >= 2 ? theme.board.comboHot : theme.board.combo1;
+      const borderW = state.combo >= 2 ? 3 : 2;
       ctx.save();
-      ctx.strokeStyle = borderColor;
-      ctx.lineWidth = state.combo >= 2 ? 4 : 2.5;
-      ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
+      ctx.fillStyle = borderColor;
+      ctx.globalAlpha = pulseOn ? 0.95 : 0.45;
+      ctx.fillRect(0, 0, size, borderW);
+      ctx.fillRect(0, size - borderW, size, borderW);
+      ctx.fillRect(0, 0, borderW, size);
+      ctx.fillRect(size - borderW, 0, borderW, size);
       ctx.restore();
     }
+  }
+
+  private resolveAppleToken(color: AppleColor, theme: ThemeDefinition, nowMs: number, offset = 0): AppleVisualToken {
+    if (color !== 'rainbow') {
+      return theme.apples[color];
+    }
+    const idx = Math.floor(nowMs / 140 + offset) % REGULAR_COLORS.length;
+    return theme.apples[REGULAR_COLORS[idx]];
+  }
+
+  private drawPixelGemBlock(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    size: number,
+    px: number,
+    outlineColor: string,
+    token: AppleVisualToken,
+  ): void {
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    const rs = Math.round(size);
+
+    ctx.fillStyle = outlineColor;
+    ctx.fillRect(rx, ry, rs, rs);
+
+    const innerX = rx + px;
+    const innerY = ry + px;
+    const innerS = Math.max(2, rs - px * 2);
+
+    ctx.fillStyle = token.fill;
+    ctx.fillRect(innerX, innerY, innerS, innerS);
+
+    ctx.fillStyle = token.highlight;
+    ctx.fillRect(innerX, innerY, innerS, px);
+    ctx.fillRect(innerX, innerY, px, innerS);
+
+    ctx.fillStyle = token.shadow;
+    ctx.fillRect(innerX, innerY + innerS - px, innerS, px);
+    ctx.fillRect(innerX + innerS - px, innerY + px, px, innerS - px);
   }
 
   private drawApple(
     ctx: CanvasRenderingContext2D,
     apple: Apple,
     tile: number,
+    theme: ThemeDefinition,
     nowMs: number,
   ): void {
+    const px = Math.max(1, Math.round(tile / 12));
     const cx = (apple.pos.x + 0.5) * tile;
     const cy = (apple.pos.y + 0.5) * tile;
-    const pulse = 1 + 0.065 * Math.sin(nowMs * 0.007 + apple.id);
-    const radius = tile * 0.37 * pulse;
     const meta = COLOR_META[apple.color];
 
     ctx.save();
 
     if (apple.color === 'rainbow') {
-      const hue = (nowMs * 0.18) % 360;
-      const rainbowGlow = `hsla(${hue}, 100%, 68%, 0.85)`;
       const urgent = apple.remainingMs !== null && apple.remainingMs <= 3000;
-      const blink = urgent ? 0.72 + 0.28 * Math.sin(nowMs * 0.025) : 1;
+      const visible = !urgent || Math.floor(nowMs / 120) % 2 === 0;
+      if (visible) {
+        const cycleToken = this.resolveAppleToken('rainbow', theme, nowMs);
+        const stepAngle = (Math.floor(nowMs / 160) % 8) * (Math.PI / 4);
+        const r = tile * 0.34;
 
-      ctx.globalAlpha = blink;
-      ctx.shadowColor = rainbowGlow;
-      ctx.shadowBlur = tile * 0.55;
+        ctx.save();
+        ctx.translate(Math.round(cx), Math.round(cy));
+        ctx.rotate(stepAngle);
+        drawColorblindShape(ctx, 'star', 0, 0, r * 1.05, theme.ui.shadow);
+        drawColorblindShape(ctx, 'star', 0, 0, r * 0.88, theme.apples.rainbow.fill);
+        drawColorblindShape(ctx, 'star', 0, 0, r * 0.48, cycleToken.fill);
+        ctx.restore();
+      }
 
-      // Prismatic halo ring
-      ctx.beginPath();
-      ctx.arc(cx, cy, tile * 0.43 * pulse, 0, Math.PI * 2);
-      ctx.fillStyle = `hsla(${hue}, 95%, 60%, 0.22)`;
-      ctx.fill();
-
-      // White star emblem
-      drawColorblindShape(ctx, 'star', cx, cy, radius * 1.15, '#ffffff');
-      drawColorblindShape(ctx, 'star', cx, cy, radius * 0.52, `hsl(${(hue + 180) % 360}, 100%, 65%)`);
-
-      // 12-second circular countdown ring around Rainbow apple
       if (apple.remainingMs !== null) {
         const frac = Math.max(0, Math.min(1, apple.remainingMs / RAINBOW_LIFETIME_MS));
-        ctx.shadowBlur = 0;
-        ctx.beginPath();
-        ctx.arc(
-          cx,
-          cy,
-          tile * 0.45,
-          -Math.PI / 2,
-          -Math.PI / 2 + Math.PI * 2 * frac,
-        );
-        ctx.strokeStyle = urgent ? '#ff3b5c' : '#ffffff';
-        ctx.lineWidth = Math.max(2, tile * 0.09);
-        ctx.lineCap = 'round';
-        ctx.stroke();
+        const totalPips = 12;
+        const activePips = Math.ceil(frac * totalPips);
+        const ringR = tile * 0.44;
+        const pipSize = Math.max(2, px);
+        ctx.fillStyle = urgent ? theme.ui.danger : theme.ui.ink;
+
+        for (let i = 0; i < activePips; i++) {
+          const angle = -Math.PI / 2 + (Math.PI * 2 * i) / totalPips;
+          const pxPos = Math.round(cx + Math.cos(angle) * ringR - pipSize / 2);
+          const pyPos = Math.round(cy + Math.sin(angle) * ringR - pipSize / 2);
+          ctx.fillRect(pxPos, pyPos, pipSize, pipSize);
+        }
       }
     } else {
-      // Regular apple: glowing orb + distinct colorblind shape inside
-      ctx.shadowColor = meta.glow;
-      ctx.shadowBlur = tile * 0.42;
+      const token = theme.apples[apple.color];
+      const bob = Math.floor((nowMs + apple.id * 190) / 360) % 2 === 0 ? 0 : -px;
+      const boxSize = Math.round(tile * 0.78);
+      const bx = Math.round(cx - boxSize / 2);
+      const by = Math.round(cy - boxSize / 2) + bob;
 
-      ctx.beginPath();
-      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = meta.hex;
-      ctx.fill();
-
-      // Crisp inner highlight rim
-      ctx.shadowBlur = 0;
-      ctx.lineWidth = Math.max(1.2, tile * 0.06);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-      ctx.stroke();
-
-      // Distinct colorblind emblem
-      drawColorblindShape(ctx, meta.shape, cx, cy, radius * 0.56, meta.ink);
+      this.drawPixelGemBlock(ctx, bx, by, boxSize, px, theme.ui.shadow, token);
+      drawColorblindShape(ctx, meta.shape, cx, cy + bob, tile * 0.19, token.ink);
     }
 
     ctx.restore();
@@ -335,25 +383,72 @@ export class BoardRenderer {
     return out;
   }
 
+  private drawSquareJoint(
+    ctx: CanvasRenderingContext2D,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    thickness: number,
+    fill: string,
+    outline: string,
+    px: number,
+  ): void {
+    const midX = (x1 + x2) / 2;
+    const midY = (y1 + y2) / 2;
+    const minX = Math.round(Math.min(x1, midX) - thickness / 2);
+    const minY = Math.round(Math.min(y1, midY) - thickness / 2);
+    const w = Math.max(thickness, Math.round(Math.abs(midX - x1) + thickness));
+    const h = Math.max(thickness, Math.round(Math.abs(midY - y1) + thickness));
+
+    ctx.fillStyle = outline;
+    ctx.fillRect(minX - px, minY - px, w + px * 2, h + px * 2);
+    ctx.fillStyle = fill;
+    ctx.fillRect(minX, minY, w, h);
+  }
+
+  private drawPrimedBrackets(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    size: number,
+    px: number,
+    color: string,
+  ): void {
+    const arm = Math.max(px * 2, Math.round(size * 0.28));
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, arm, px);
+    ctx.fillRect(x, y, px, arm);
+    ctx.fillRect(x + size - arm, y, arm, px);
+    ctx.fillRect(x + size - px, y, px, arm);
+    ctx.fillRect(x, y + size - px, arm, px);
+    ctx.fillRect(x, y + size - arm, px, arm);
+    ctx.fillRect(x + size - arm, y + size - px, arm, px);
+    ctx.fillRect(x + size - px, y + size - arm, px, arm);
+  }
+
   private drawSnake(
     ctx: CanvasRenderingContext2D,
     state: GameState,
     tile: number,
-    theme: ThemePalette,
+    theme: ThemeDefinition,
     interp: number,
     nowMs: number,
   ): void {
     const positions = this.getInterpolatedPositions(state, interp);
     if (positions.length === 0) return;
 
-    // Check if front 2 belly segments are primed (1 apple away from Match-3!)
+    const px = Math.max(1, Math.round(tile / 12));
     const frontPrimed =
       state.belly.length >= 2 &&
       (state.belly[0] === state.belly[1] ||
         state.belly[0] === 'rainbow' ||
         state.belly[1] === 'rainbow');
+    const bracketOn = Math.floor(nowMs / 220) % 2 === 0;
 
-    // Draw from tail to head so head overlaps cleanly
+    const segSize = Math.round(tile * 0.86);
+    const jointThick = Math.round(segSize * 0.62);
+
     for (let i = positions.length - 1; i >= 1; i--) {
       const pos = positions[i];
       const nextPos = positions[i - 1];
@@ -364,80 +459,49 @@ export class BoardRenderer {
 
       const bellyIndex = i - 1;
       const isBelly = bellyIndex < state.belly.length;
-      const segSize = tile * 0.84;
-      const half = segSize / 2;
-      const corner = tile * 0.24;
+      const bx = Math.round(cx - segSize / 2);
+      const by = Math.round(cy - segSize / 2);
 
       if (isBelly) {
         const colorKey: AppleColor = state.belly[bellyIndex];
         const meta = COLOR_META[colorKey];
-        const hue = (nowMs * 0.22 + i * 25) % 360;
-        const fill = colorKey === 'rainbow' ? `hsl(${hue}, 95%, 72%)` : meta.hex;
+        const token = this.resolveAppleToken(colorKey, theme, nowMs, i);
 
-        // Connector bridge to previous segment so turns look seamless
-        ctx.save();
-        ctx.strokeStyle = fill;
-        ctx.lineWidth = segSize * 0.72;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo((cx + ncx) / 2, (cy + ncy) / 2);
-        ctx.stroke();
+        this.drawSquareJoint(ctx, cx, cy, ncx, ncy, jointThick, token.fill, theme.ui.shadow, px);
+        this.drawPixelGemBlock(ctx, bx, by, segSize, px, theme.ui.shadow, token);
+        drawColorblindShape(ctx, meta.shape, cx, cy, tile * 0.2, token.ink);
 
-        // Main rounded belly block
-        drawRoundedRect(ctx, cx - half, cy - half, segSize, segSize, corner);
-        ctx.fillStyle = fill;
-        ctx.fill();
-
-        // Subtle primed shimmer on front 2 matching segments
-        if (frontPrimed && bellyIndex < 2) {
-          const glowAlpha = 0.45 + 0.45 * Math.sin(nowMs * 0.012);
-          ctx.lineWidth = Math.max(1.8, tile * 0.08);
-          ctx.strokeStyle = `rgba(255, 255, 255, ${glowAlpha})`;
-          ctx.stroke();
-        } else {
-          ctx.lineWidth = Math.max(1, tile * 0.045);
-          ctx.strokeStyle = 'rgba(0, 0, 0, 0.26)';
-          ctx.stroke();
+        if (frontPrimed && bellyIndex < 2 && bracketOn) {
+          this.drawPrimedBrackets(ctx, bx - px, by - px, segSize + px * 2, px, theme.ui.ink);
         }
-
-        // Colorblind shape emblem right on each belly segment!
-        drawColorblindShape(ctx, meta.shape, cx, cy, tile * 0.21, meta.ink);
-        ctx.restore();
       } else {
-        // Permanent Armored Gold Tail scale
-        ctx.save();
-        const grad = ctx.createLinearGradient(cx - half, cy - half, cx + half, cy + half);
-        grad.addColorStop(0, '#fff3b0');
-        grad.addColorStop(0.45, '#ffc107');
-        grad.addColorStop(1, '#d97706');
+        const goldSize = Math.round(tile * 0.82);
+        const gx = Math.round(cx - goldSize / 2);
+        const gy = Math.round(cy - goldSize / 2);
+        const goldToken: AppleVisualToken = {
+          fill: theme.board.goldMid,
+          highlight: theme.board.goldLight,
+          shadow: theme.board.goldDark,
+          ink: theme.board.goldRivet,
+        };
 
-        ctx.strokeStyle = '#e6a100';
-        ctx.lineWidth = segSize * 0.64;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo((cx + ncx) / 2, (cy + ncy) / 2);
-        ctx.stroke();
-
-        const goldSize = tile * 0.8;
-        const gHalf = goldSize / 2;
-        drawRoundedRect(ctx, cx - gHalf, cy - gHalf, goldSize, goldSize, tile * 0.2);
-        ctx.fillStyle = grad;
-        ctx.fill();
-
-        ctx.lineWidth = Math.max(1.4, tile * 0.06);
-        ctx.strokeStyle = 'rgba(255, 248, 220, 0.72)';
-        ctx.stroke();
-
-        // Metallic armor diamond rivet
-        drawColorblindShape(ctx, 'diamond', cx, cy, tile * 0.16, 'rgba(120, 53, 15, 0.55)');
-        ctx.restore();
+        this.drawSquareJoint(
+          ctx,
+          cx,
+          cy,
+          ncx,
+          ncy,
+          Math.round(goldSize * 0.56),
+          theme.board.goldMid,
+          theme.ui.shadow,
+          px,
+        );
+        this.drawPixelGemBlock(ctx, gx, gy, goldSize, px, theme.ui.shadow, goldToken);
+        drawColorblindShape(ctx, 'diamond', cx, cy, tile * 0.16, theme.board.goldRivet);
       }
     }
 
-    // Draw Snake Head
-    this.drawHead(ctx, positions[0], state.direction, state, tile, theme);
+    this.drawHead(ctx, positions[0], state.direction, state, tile, theme, nowMs);
   }
 
   private drawHead(
@@ -446,34 +510,67 @@ export class BoardRenderer {
     dir: Direction,
     state: GameState,
     tile: number,
-    theme: ThemePalette,
+    theme: ThemeDefinition,
+    nowMs: number,
   ): void {
+    const px = Math.max(1, Math.round(tile / 12));
     const cx = (headPos.x + 0.5) * tile;
     const cy = (headPos.y + 0.5) * tile;
-    const headSize = tile * 0.92;
-    const half = headSize / 2;
+    const headSize = Math.round(tile * 0.92);
+    const hx = Math.round(cx - headSize / 2);
+    const hy = Math.round(cy - headSize / 2);
 
-    // Check if an apple is within 2 tiles for excited eyes!
     const nearApple = state.apples.some(
-      (a) => Math.abs(a.pos.x - state.segments[0].x) + Math.abs(a.pos.y - state.segments[0].y) <= 2,
+      (a) =>
+        Math.abs(a.pos.x - state.segments[0].x) + Math.abs(a.pos.y - state.segments[0].y) <= 2,
     );
 
-    ctx.save();
-    ctx.shadowColor = theme.borderGlow;
-    ctx.shadowBlur = tile * 0.32;
+    if (nearApple && state.status === 'playing' && Math.floor(nowMs / 130) % 2 === 0) {
+      ctx.fillStyle = theme.board.tongueColor;
+      const stem = px * 2;
+      const tip = px;
+      if (dir === 'RIGHT') {
+        const tx = hx + headSize;
+        const ty = Math.round(cy - px / 2);
+        ctx.fillRect(tx, ty, stem, px);
+        ctx.fillRect(tx + stem, ty - tip, tip, tip);
+        ctx.fillRect(tx + stem, ty + px, tip, tip);
+      } else if (dir === 'LEFT') {
+        const tx = hx - stem;
+        const ty = Math.round(cy - px / 2);
+        ctx.fillRect(tx, ty, stem, px);
+        ctx.fillRect(tx - tip, ty - tip, tip, tip);
+        ctx.fillRect(tx - tip, ty + px, tip, tip);
+      } else if (dir === 'UP') {
+        const tx = Math.round(cx - px / 2);
+        const ty = hy - stem;
+        ctx.fillRect(tx, ty, px, stem);
+        ctx.fillRect(tx - tip, ty - tip, tip, tip);
+        ctx.fillRect(tx + px, ty - tip, tip, tip);
+      } else {
+        const tx = Math.round(cx - px / 2);
+        const ty = hy + headSize;
+        ctx.fillRect(tx, ty, px, stem);
+        ctx.fillRect(tx - tip, ty + stem, tip, tip);
+        ctx.fillRect(tx + px, ty + stem, tip, tip);
+      }
+    }
 
-    drawRoundedRect(ctx, cx - half, cy - half, headSize, headSize, tile * 0.3);
-    ctx.fillStyle = theme.headFill;
-    ctx.fill();
+    const collarColor = state.belly[0]
+      ? this.resolveAppleToken(state.belly[0], theme, nowMs).fill
+      : theme.board.headStroke;
 
-    ctx.shadowBlur = 0;
-    ctx.lineWidth = Math.max(1.8, tile * 0.08);
-    ctx.strokeStyle = state.belly[0] ? COLOR_META[state.belly[0]].hex : theme.headStroke;
-    ctx.stroke();
+    ctx.fillStyle = theme.ui.shadow;
+    ctx.fillRect(hx, hy, headSize, headSize);
 
-    // Directional eyes
-    const forward = tile * 0.17;
-    const side = tile * 0.19;
+    ctx.fillStyle = collarColor;
+    ctx.fillRect(hx + px, hy + px, headSize - px * 2, headSize - px * 2);
+
+    ctx.fillStyle = theme.board.headFill;
+    ctx.fillRect(hx + px * 2, hy + px * 2, headSize - px * 4, headSize - px * 4);
+
+    const forward = tile * 0.16;
+    const side = tile * 0.18;
     let e1x = cx;
     let e1y = cy;
     let e2x = cx;
@@ -501,96 +598,86 @@ export class BoardRenderer {
       e2y = cy + forward;
     }
 
-    const eyeR = tile * (nearApple ? 0.115 : 0.095);
+    ctx.fillStyle = theme.board.eyeColor;
     if (state.status === 'gameover') {
-      ctx.strokeStyle = theme.eyeColor;
-      ctx.lineWidth = Math.max(1.8, tile * 0.07);
-      ctx.lineCap = 'round';
+      const s = Math.max(1, px);
       for (const [ex, ey] of [
-        [e1x, e1y],
-        [e2x, e2y],
+        [Math.round(e1x), Math.round(e1y)],
+        [Math.round(e2x), Math.round(e2y)],
       ]) {
-        const d = tile * 0.085;
-        ctx.beginPath();
-        ctx.moveTo(ex - d, ey - d);
-        ctx.lineTo(ex + d, ey + d);
-        ctx.moveTo(ex + d, ey - d);
-        ctx.lineTo(ex - d, ey + d);
-        ctx.stroke();
+        ctx.fillRect(ex - s, ey - s, s, s);
+        ctx.fillRect(ex + s, ey - s, s, s);
+        ctx.fillRect(ex, ey, s, s);
+        ctx.fillRect(ex - s, ey + s, s, s);
+        ctx.fillRect(ex + s, ey + s, s, s);
       }
     } else {
-      ctx.fillStyle = theme.eyeColor;
-      ctx.beginPath();
-      ctx.arc(e1x, e1y, eyeR, 0, Math.PI * 2);
-      ctx.arc(e2x, e2y, eyeR, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Tiny specular eye glint
-      ctx.fillStyle = '#ffffff';
-      const glintR = eyeR * 0.36;
-      ctx.beginPath();
-      ctx.arc(e1x - eyeR * 0.25, e1y - eyeR * 0.25, glintR, 0, Math.PI * 2);
-      ctx.arc(e2x - eyeR * 0.25, e2y - eyeR * 0.25, glintR, 0, Math.PI * 2);
-      ctx.fill();
+      const eyeSize = Math.max(2, Math.round(tile * (nearApple ? 0.2 : 0.16)));
+      const halfEye = Math.floor(eyeSize / 2);
+      ctx.fillRect(Math.round(e1x) - halfEye, Math.round(e1y) - halfEye, eyeSize, eyeSize);
+      ctx.fillRect(Math.round(e2x) - halfEye, Math.round(e2y) - halfEye, eyeSize, eyeSize);
     }
-
-    ctx.restore();
   }
 
-  private drawEffects(ctx: CanvasRenderingContext2D, effects: EffectsManager, tile: number): void {
-    // Shockwaves
+  private drawEffects(
+    ctx: CanvasRenderingContext2D,
+    effects: EffectsManager,
+    tile: number,
+    theme: ThemeDefinition,
+  ): void {
     for (const s of effects.shockwaves) {
       const alpha = Math.max(0, s.life / s.maxLife);
+      const half = Math.round(s.radius * tile);
+      const x = Math.round(s.x * tile) - half;
+      const y = Math.round(s.y * tile) - half;
       ctx.save();
-      ctx.globalAlpha = alpha * 0.78;
+      ctx.globalAlpha = alpha * 0.85;
       ctx.strokeStyle = s.color;
-      ctx.lineWidth = Math.max(2, tile * 0.1 * alpha);
-      ctx.beginPath();
-      ctx.arc(s.x * tile, s.y * tile, s.radius * tile, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.lineWidth = Math.max(2, Math.round(tile * 0.09));
+      ctx.strokeRect(x, y, half * 2, half * 2);
       ctx.restore();
     }
 
-    // Particles
     for (const p of effects.particles) {
       ctx.save();
       ctx.globalAlpha = p.alpha;
       const px = p.x * tile;
       const py = p.y * tile;
       const r = p.size * tile;
-      if (p.shape === 'circle') {
+      if (p.shape === 'square') {
+        const s = Math.max(2, Math.round(r * 1.7));
         ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(px, py, r, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.fillRect(Math.round(px - s / 2), Math.round(py - s / 2), s, s);
       } else {
-        drawColorblindShape(ctx, p.shape, px, py, r, p.color);
+        drawColorblindShape(ctx, 'diamond', px, py, r * 1.1, p.color);
       }
       ctx.restore();
     }
 
-    // Floating score popups
     for (const t of effects.popups) {
       const alpha = Math.min(1, (t.life / t.maxLife) * 1.45);
-      const fontSize = Math.max(12, Math.round(tile * 0.52 * t.scale));
+      const fontSize = Math.max(11, Math.round(tile * 0.44 * t.scale));
+      const tx = Math.round(t.x * tile);
+      const ty = Math.round(t.y * tile);
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = `800 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.font = `700 ${fontSize}px "Silkscreen", monospace`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.lineWidth = Math.max(3, fontSize * 0.22);
-      ctx.strokeStyle = 'rgba(7, 10, 18, 0.9)';
-      ctx.strokeText(t.text, t.x * tile, t.y * tile);
+
+      ctx.fillStyle = theme.ui.shadow;
+      ctx.fillText(t.text, tx + 2, ty + 2);
       ctx.fillStyle = t.color;
-      ctx.fillText(t.text, t.x * tile, t.y * tile);
+      ctx.fillText(t.text, tx, ty);
 
       if (t.subtext) {
-        const subSize = Math.max(10, Math.round(tile * 0.34));
-        ctx.font = `800 ${subSize}px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-        ctx.lineWidth = Math.max(2.5, subSize * 0.22);
-        ctx.strokeText(t.subtext, t.x * tile, t.y * tile + fontSize * 0.85);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(t.subtext, t.x * tile, t.y * tile + fontSize * 0.85);
+        const subSize = Math.max(9, Math.round(tile * 0.3));
+        const sy = Math.round(ty + fontSize * 0.95);
+        ctx.font = `700 ${subSize}px "Silkscreen", monospace`;
+        ctx.fillStyle = theme.ui.shadow;
+        ctx.fillText(t.subtext, tx + 2, sy + 2);
+        ctx.fillStyle = theme.ui.ink;
+        ctx.fillText(t.subtext, tx, sy);
       }
       ctx.restore();
     }

@@ -1,54 +1,16 @@
 import { STORAGE_KEYS } from '../game/constants';
 import type { GameMode } from '../game/types';
+import type { ThemeId } from './themes';
 
-export type ThemeId = 'neon' | 'synth' | 'solar';
+export type { ThemeId } from './themes';
 
-export interface ThemePalette {
-  id: ThemeId;
-  name: string;
-  boardBg: string;
-  boardAlt: string;
-  gridLine: string;
-  borderGlow: string;
-  headFill: string;
-  headStroke: string;
-  eyeColor: string;
-}
-
-export const THEMES: Record<ThemeId, ThemePalette> = {
-  neon: {
-    id: 'neon',
-    name: 'Neon Arcade',
-    boardBg: '#0b101d',
-    boardAlt: '#0e1526',
-    gridLine: 'rgba(148, 163, 184, 0.08)',
-    borderGlow: 'rgba(0, 229, 255, 0.35)',
-    headFill: '#f8fafc',
-    headStroke: '#00e5ff',
-    eyeColor: '#090d16',
-  },
-  synth: {
-    id: 'synth',
-    name: 'Midnight Synth',
-    boardBg: '#120a1f',
-    boardAlt: '#170d28',
-    gridLine: 'rgba(199, 77, 255, 0.11)',
-    borderGlow: 'rgba(199, 77, 255, 0.4)',
-    headFill: '#fdf4ff',
-    headStroke: '#ff3b5c',
-    eyeColor: '#12081c',
-  },
-  solar: {
-    id: 'solar',
-    name: 'High-Contrast',
-    boardBg: '#07090e',
-    boardAlt: '#0b0f17',
-    gridLine: 'rgba(255, 255, 255, 0.12)',
-    borderGlow: 'rgba(118, 255, 3, 0.35)',
-    headFill: '#ffffff',
-    headStroke: '#76ff03',
-    eyeColor: '#000000',
-  },
+const LEGACY_THEME_MAP: Record<string, ThemeId> = {
+  arcade: 'arcade',
+  paper: 'paper',
+  phosphor: 'phosphor',
+  neon: 'neon',
+  synth: 'phosphor',
+  solar: 'paper',
 };
 
 function safeGet(key: string): string | null {
@@ -63,7 +25,7 @@ function safeSet(key: string, value: string): void {
   try {
     window.localStorage.setItem(key, value);
   } catch {
-    // Ignore private browsing quota errors
+    return;
   }
 }
 
@@ -87,20 +49,6 @@ export function saveBestScore(mode: GameMode, score: number, dailyDateKey?: stri
   return best;
 }
 
-export function loadDpadPreference(): boolean {
-  const raw = safeGet(STORAGE_KEYS.dpadEnabled);
-  if (raw !== null) return raw === 'true';
-  // Default ON for touch-primary mobile devices, OFF on desktop
-  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    return window.matchMedia('(pointer: coarse)').matches;
-  }
-  return false;
-}
-
-export function saveDpadPreference(enabled: boolean): void {
-  safeSet(STORAGE_KEYS.dpadEnabled, String(enabled));
-}
-
 export function loadMutedPreference(): boolean {
   return safeGet(STORAGE_KEYS.muted) === 'true';
 }
@@ -111,8 +59,10 @@ export function saveMutedPreference(muted: boolean): void {
 
 export function loadThemePreference(): ThemeId {
   const raw = safeGet(STORAGE_KEYS.theme);
-  if (raw === 'neon' || raw === 'synth' || raw === 'solar') return raw;
-  return 'neon';
+  if (raw && raw in LEGACY_THEME_MAP) {
+    return LEGACY_THEME_MAP[raw];
+  }
+  return 'arcade';
 }
 
 export function saveThemePreference(theme: ThemeId): void {
