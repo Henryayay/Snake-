@@ -24,8 +24,8 @@ export const SWIPE_MOVE_THRESHOLD_PX = 22;
 export const SWIPE_RELEASE_THRESHOLD_PX = 15;
 export const SWIPE_AXIS_RATIO = 1.2;
 export const SWIPE_GRACE_MS = 75;
-export const SWIPE_DRAG_THRESHOLD_PX = 26;
-export const SWIPE_DRAG_AXIS_RATIO = 1.2;
+export const SWIPE_DRAG_THRESHOLD_PX = 38;
+export const SWIPE_DRAG_AXIS_RATIO = 1.35;
 
 export type SensitivityId = 'low' | 'mid' | 'high';
 
@@ -48,8 +48,8 @@ export const SENSITIVITY_PRESETS: Record<SensitivityId, SwipePreset> = {
     releaseThreshold: 24,
     axisRatio: 1.28,
     graceMs: 95,
-    dragThreshold: 34,
-    dragAxisRatio: 1.25,
+    dragThreshold: 48,
+    dragAxisRatio: 1.35,
   },
   mid: {
     label: 'MID',
@@ -57,8 +57,8 @@ export const SENSITIVITY_PRESETS: Record<SensitivityId, SwipePreset> = {
     releaseThreshold: 15,
     axisRatio: 1.2,
     graceMs: 75,
-    dragThreshold: 26,
-    dragAxisRatio: 1.2,
+    dragThreshold: 38,
+    dragAxisRatio: 1.35,
   },
   high: {
     label: 'HIGH',
@@ -66,8 +66,8 @@ export const SENSITIVITY_PRESETS: Record<SensitivityId, SwipePreset> = {
     releaseThreshold: 12,
     axisRatio: 1.15,
     graceMs: 55,
-    dragThreshold: 20,
-    dragAxisRatio: 1.15,
+    dragThreshold: 28,
+    dragAxisRatio: 1.3,
   },
 };
 

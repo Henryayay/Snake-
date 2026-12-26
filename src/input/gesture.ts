@@ -48,6 +48,8 @@ export class SwipeRecognizer {
   private phase: SwipePhase = 'idle';
   private anchorX = 0;
   private anchorY = 0;
+  private prevX = 0;
+  private prevY = 0;
   private commitTimeMs = 0;
   private lastDirection: Direction | null = null;
 
@@ -72,6 +74,8 @@ export class SwipeRecognizer {
     this.phase = 'swipe';
     this.anchorX = x;
     this.anchorY = y;
+    this.prevX = x;
+    this.prevY = y;
     this.commitTimeMs = 0;
     this.lastDirection = null;
     return { feedback: null, dragAnchor: this.getDragAnchor() };
@@ -81,6 +85,11 @@ export class SwipeRecognizer {
     if (this.phase === 'idle') {
       return { feedback: null, dragAnchor: this.getDragAnchor() };
     }
+
+    const stepForward =
+      this.lastDirection !== null && this.isStepForward(x, y, this.lastDirection);
+    this.prevX = x;
+    this.prevY = y;
 
     if (this.phase === 'swipe') {
       const direction = this.resolveDirection(x, y, this.moveThreshold, this.axisRatio);
@@ -99,8 +108,9 @@ export class SwipeRecognizer {
     }
 
     if (this.phase === 'post_swipe') {
-      if (this.lastDirection !== null) {
-        this.ratchetForward(x, y, this.lastDirection);
+      if (stepForward) {
+        this.anchorX = x;
+        this.anchorY = y;
       }
       if (timeMs - this.commitTimeMs < this.graceMs) {
         return { feedback: null, dragAnchor: this.getDragAnchor() };
@@ -108,14 +118,10 @@ export class SwipeRecognizer {
       this.phase = 'drag';
     }
 
-    if (this.lastDirection !== null) {
-      const ortho =
-        this.lastDirection === 'LEFT' || this.lastDirection === 'RIGHT'
-          ? Math.abs(y - this.anchorY)
-          : Math.abs(x - this.anchorX);
-      if (ortho < this.dragThreshold) {
-        this.ratchetForward(x, y, this.lastDirection);
-      }
+    if (stepForward) {
+      this.anchorX = x;
+      this.anchorY = y;
+      return { feedback: null, dragAnchor: this.getDragAnchor() };
     }
 
     const direction = this.resolveDirection(x, y, this.dragThreshold, this.dragAxisRatio);
@@ -124,7 +130,8 @@ export class SwipeRecognizer {
     }
 
     if (direction === this.lastDirection) {
-      this.ratchetForward(x, y, direction);
+      this.anchorX = x;
+      this.anchorY = y;
       return { feedback: null, dragAnchor: this.getDragAnchor() };
     }
 
@@ -181,11 +188,15 @@ export class SwipeRecognizer {
     return { active: false, x: 0, y: 0, direction: null };
   }
 
-  private ratchetForward(x: number, y: number, dir: Direction): void {
-    if (dir === 'RIGHT' && x > this.anchorX) this.anchorX = x;
-    else if (dir === 'LEFT' && x < this.anchorX) this.anchorX = x;
-    else if (dir === 'DOWN' && y > this.anchorY) this.anchorY = y;
-    else if (dir === 'UP' && y < this.anchorY) this.anchorY = y;
+  private isStepForward(x: number, y: number, dir: Direction): boolean {
+    const stepX = x - this.prevX;
+    const stepY = y - this.prevY;
+    const absX = Math.abs(stepX);
+    const absY = Math.abs(stepY);
+    if (dir === 'RIGHT') return stepX > 0 && absX >= absY;
+    if (dir === 'LEFT') return stepX < 0 && absX >= absY;
+    if (dir === 'DOWN') return stepY > 0 && absY >= absX;
+    return stepY < 0 && absY >= absX;
   }
 
   private resolveDirection(

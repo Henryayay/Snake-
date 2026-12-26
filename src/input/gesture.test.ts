@@ -72,17 +72,17 @@ describe('SwipeRecognizer', () => {
     expect(up.dragAnchor.active).toBe(false);
     expect(recognizer.getPhase()).toBe('post_swipe');
 
-    const leftTurn = recognizer.move(174, 178, 85);
+    const leftTurn = recognizer.move(162, 178, 85);
     expect(leftTurn).toEqual({
-      feedback: { x: 174, y: 178, direction: 'LEFT' },
-      dragAnchor: { active: true, x: 174, y: 178, direction: 'LEFT' },
+      feedback: { x: 162, y: 178, direction: 'LEFT' },
+      dragAnchor: { active: true, x: 162, y: 178, direction: 'LEFT' },
     });
     expect(recognizer.getPhase()).toBe('drag');
 
-    const downTurn = recognizer.move(174, 204, 130);
+    const downTurn = recognizer.move(162, 216, 130);
     expect(downTurn).toEqual({
-      feedback: { x: 174, y: 204, direction: 'DOWN' },
-      dragAnchor: { active: true, x: 174, y: 204, direction: 'DOWN' },
+      feedback: { x: 162, y: 216, direction: 'DOWN' },
+      dragAnchor: { active: true, x: 162, y: 216, direction: 'DOWN' },
     });
 
     const released = recognizer.end(174, 230);
@@ -108,10 +108,10 @@ describe('SwipeRecognizer', () => {
     expect(promoted).toEqual({ active: true, x: 122, y: 100, direction: 'RIGHT' });
     expect(recognizer.getPhase()).toBe('drag');
 
-    const turnDown = recognizer.move(122, 126, 120);
+    const turnDown = recognizer.move(122, 138, 120);
     expect(turnDown).toEqual({
-      feedback: { x: 122, y: 126, direction: 'DOWN' },
-      dragAnchor: { active: true, x: 122, y: 126, direction: 'DOWN' },
+      feedback: { x: 122, y: 138, direction: 'DOWN' },
+      dragAnchor: { active: true, x: 122, y: 138, direction: 'DOWN' },
     });
   });
 
@@ -134,12 +134,41 @@ describe('SwipeRecognizer', () => {
     expect(moreForward.feedback).toBeNull();
     expect(moreForward.dragAnchor).toEqual({ active: true, x: 200, y: 120, direction: 'UP' });
 
-    expect(recognizer.move(175, 120, 150).feedback).toBeNull();
+    expect(recognizer.move(163, 120, 150).feedback).toBeNull();
 
-    const turnLeft = recognizer.move(174, 120, 165);
+    const turnLeft = recognizer.move(162, 120, 165);
     expect(turnLeft).toEqual({
-      feedback: { x: 174, y: 120, direction: 'LEFT' },
-      dragAnchor: { active: true, x: 174, y: 120, direction: 'LEFT' },
+      feedback: { x: 162, y: 120, direction: 'LEFT' },
+      dragAnchor: { active: true, x: 162, y: 120, direction: 'LEFT' },
+    });
+  });
+
+  it('slides both anchor axes on curved thumb arcs so arc droop never misfires a perpendicular turn', () => {
+    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
+    recognizer.start(300, 300);
+
+    expect(recognizer.move(278, 300, 10).feedback?.direction).toBe('LEFT');
+    recognizer.promoteHold();
+
+    const arcSteps = [
+      [260, 310, 100],
+      [242, 320, 120],
+      [224, 330, 140],
+      [206, 340, 160],
+      [188, 352, 180],
+    ] as const;
+
+    for (const [x, y, t] of arcSteps) {
+      const step = recognizer.move(x, y, t);
+      expect(step.feedback).toBeNull();
+      expect(step.dragAnchor).toEqual({ active: true, x, y, direction: 'LEFT' });
+    }
+
+    expect(recognizer.move(188, 389, 210).feedback).toBeNull();
+    expect(recognizer.move(188, 390, 225).feedback).toEqual({
+      x: 188,
+      y: 390,
+      direction: 'DOWN',
     });
   });
 
@@ -149,11 +178,11 @@ describe('SwipeRecognizer', () => {
     low.start(100, 100);
     expect(low.move(131, 100, 10).feedback).toBeNull();
     expect(low.move(132, 100, 20).feedback).toEqual({ x: 132, y: 100, direction: 'RIGHT' });
-    expect(low.move(132, 134, 114).feedback).toBeNull();
+    expect(low.move(132, 148, 114).feedback).toBeNull();
     expect(low.getPhase()).toBe('post_swipe');
-    expect(low.move(132, 133, 115).feedback).toBeNull();
+    expect(low.move(132, 147, 115).feedback).toBeNull();
     expect(low.getPhase()).toBe('drag');
-    expect(low.move(132, 134, 120).feedback).toEqual({ x: 132, y: 134, direction: 'DOWN' });
+    expect(low.move(132, 148, 120).feedback).toEqual({ x: 132, y: 148, direction: 'DOWN' });
 
     low.start(100, 100);
     expect(low.end(123, 100).feedback).toBeNull();
@@ -166,8 +195,9 @@ describe('SwipeRecognizer', () => {
     high.start(100, 100);
     expect(high.move(115, 100, 10).feedback).toBeNull();
     expect(high.move(116, 100, 20).feedback).toEqual({ x: 116, y: 100, direction: 'RIGHT' });
-    expect(high.move(116, 120, 74).feedback).toBeNull();
-    expect(high.move(116, 120, 75).feedback).toEqual({ x: 116, y: 120, direction: 'DOWN' });
+    expect(high.move(116, 128, 74).feedback).toBeNull();
+    expect(high.move(116, 127, 75).feedback).toBeNull();
+    expect(high.move(116, 128, 80).feedback).toEqual({ x: 116, y: 128, direction: 'DOWN' });
 
     high.start(100, 100);
     expect(high.end(111, 100).feedback).toBeNull();
