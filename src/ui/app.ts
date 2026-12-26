@@ -119,7 +119,7 @@ export class OvergrowthApp {
             <button class="icon-btn" id="btn-mute" aria-label="Toggle sound" aria-pressed="${this.sound.isMuted()}" title="Sound">${this.sound.isMuted() ? '🔇' : '🔊'}</button>
             <button class="icon-btn" id="btn-theme" aria-label="Switch color theme" title="Theme">🎨</button>
             <button class="icon-btn" id="btn-rules" aria-label="How to play" title="How to Play">?</button>
-            <button class="icon-btn" id="btn-pause" aria-label="Pause or resume" title="Pause">⏸</button>
+            <button class="icon-btn" id="btn-pause" aria-label="Toggle pause" title="Pause" disabled>⏸</button>
           </div>
         </header>
 
@@ -146,11 +146,11 @@ export class OvergrowthApp {
 
         <div class="dpad-wrap">
           <div class="dpad-pad" id="dpad-pad" role="group" aria-label="Directional pad">
-            <div class="dpad-btn dpad-up" data-dir="UP" aria-label="Up">▲</div>
-            <div class="dpad-btn dpad-left" data-dir="LEFT" aria-label="Left">◀</div>
+            <button type="button" class="dpad-btn dpad-up" data-dir="UP" aria-label="Up">▲</button>
+            <button type="button" class="dpad-btn dpad-left" data-dir="LEFT" aria-label="Left">◀</button>
             <div class="dpad-center" aria-hidden="true"></div>
-            <div class="dpad-btn dpad-right" data-dir="RIGHT" aria-label="Right">▶</div>
-            <div class="dpad-btn dpad-down" data-dir="DOWN" aria-label="Down">▼</div>
+            <button type="button" class="dpad-btn dpad-right" data-dir="RIGHT" aria-label="Right">▶</button>
+            <button type="button" class="dpad-btn dpad-down" data-dir="DOWN" aria-label="Down">▼</button>
           </div>
         </div>
       </div>
@@ -216,6 +216,7 @@ export class OvergrowthApp {
       saveDpadPreference(this.dpadEnabled);
       this.shellEl.dataset.dpad = this.dpadEnabled ? 'true' : 'false';
       this.dpadToggleBtn.setAttribute('aria-pressed', String(this.dpadEnabled));
+      window.requestAnimationFrame(() => this.renderer.syncNow());
       this.showToast(this.dpadEnabled ? 'On-screen D-pad ON' : 'Swipe-only mode ON');
     });
 
@@ -243,6 +244,7 @@ export class OvergrowthApp {
         this.state.status = 'paused';
       }
       this.showRules = !this.showRules;
+      this.syncHud();
       this.renderOverlay();
     });
 
@@ -255,7 +257,7 @@ export class OvergrowthApp {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state.status === 'playing') {
         this.state.status = 'paused';
-        this.pauseToggleBtn.textContent = '▶';
+        this.syncHud();
         this.renderOverlay();
       }
     });
@@ -297,7 +299,6 @@ export class OvergrowthApp {
       rng: this.rng,
     });
     this.lastBellySignature = '';
-    this.pauseToggleBtn.textContent = '⏸';
     this.syncHud();
     this.renderOverlay();
   }
@@ -305,12 +306,13 @@ export class OvergrowthApp {
   private togglePause(): void {
     if (this.showRules) {
       this.showRules = false;
+      this.syncHud();
       this.renderOverlay();
       return;
     }
     if (this.state.status === 'playing') {
       this.state.status = 'paused';
-      this.pauseToggleBtn.textContent = '▶';
+      this.syncHud();
       this.renderOverlay();
     } else if (this.state.status === 'paused') {
       this.resumeGame();
@@ -321,8 +323,8 @@ export class OvergrowthApp {
     if (this.state.status !== 'paused') return;
     this.showRules = false;
     this.state.status = 'playing';
-    this.pauseToggleBtn.textContent = '⏸';
     this.lastFrameMs = performance.now();
+    this.syncHud();
     this.renderOverlay();
   }
 
@@ -359,6 +361,7 @@ export class OvergrowthApp {
           this.isNewBest = this.state.score > prevBest && this.state.score > 0;
           this.sound.playGameOver(ev.reason === 'victory');
           triggerHaptic(ev.reason === 'victory' ? [30, 40, 30, 40, 60] : [50, 30, 90]);
+          this.syncHud();
           this.renderOverlay();
           break;
         }
@@ -369,27 +372,35 @@ export class OvergrowthApp {
   }
 
   private syncHud(): void {
+    const isRunActive = this.state.status === 'playing' || this.state.status === 'paused';
+    const isEnded = this.state.status === 'gameover' || this.state.status === 'victory';
+
+    this.pauseToggleBtn.disabled = !isRunActive;
+    this.pauseToggleBtn.textContent = this.state.status === 'paused' ? '▶' : '⏸';
+    this.pauseToggleBtn.title = this.state.status === 'paused' ? 'Resume' : 'Pause';
+
     this.scoreValEl.textContent = this.state.score.toLocaleString();
     const displayBest = Math.max(this.bestScore, this.state.score);
     this.bestValEl.textContent = displayBest.toLocaleString();
     this.goldValEl.textContent = String(this.state.armoredTailCount);
 
-    // 7-second Combo countdown bar
-    if (this.state.combo > 0 && this.state.comboTimerMs > 0) {
+    // 7-second Combo countdown bar (active during play/pause, cleared on title/game over)
+    if (isRunActive && this.state.combo > 0 && this.state.comboTimerMs > 0) {
       const pct = Math.max(0, Math.min(100, (this.state.comboTimerMs / COMBO_WINDOW_MS) * 100));
       const sec = (this.state.comboTimerMs / 1000).toFixed(1);
       this.comboBadgeEl.textContent =
-        this.state.combo >= 2
-          ? `${this.state.combo}x COMBO • SHATTER!`
-          : `1x COMBO • GO FOR 2x!`;
+        this.state.combo >= 2 ? `${this.state.combo}x SHATTER!` : `1x COMBO`;
       this.comboBadgeEl.dataset.level = this.state.combo >= 2 ? 'hot' : '1';
       this.comboFillEl.style.width = `${pct}%`;
       this.comboFillEl.dataset.hot = this.state.combo >= 2 ? 'true' : 'false';
       this.comboTimerEl.textContent = `${sec}s`;
       this.comboTimerEl.style.color = this.state.combo >= 2 ? '#ffe57f' : '#00e5ff';
     } else {
-      this.comboBadgeEl.textContent =
-        this.state.mode === 'daily' && this.state.dailyDateKey
+      this.comboBadgeEl.textContent = isEnded
+        ? this.state.maxCombo > 0
+          ? `MAX ${this.state.maxCombo}x COMBO`
+          : 'RUN ENDED'
+        : this.state.mode === 'daily' && this.state.dailyDateKey
           ? `DAILY ${this.state.dailyDateKey}`
           : '7s COMBO BAR';
       this.comboBadgeEl.dataset.level = '0';
@@ -399,8 +410,8 @@ export class OvergrowthApp {
       this.comboTimerEl.style.color = '';
     }
 
-    // Rainbow Apple 12s countdown pill
-    const rainbow = this.state.apples.find((a) => a.color === 'rainbow');
+    // Rainbow Apple 12s countdown pill (hidden on title/game over)
+    const rainbow = isRunActive ? this.state.apples.find((a) => a.color === 'rainbow') : undefined;
     if (rainbow && rainbow.remainingMs !== null) {
       this.rainbowPillEl.classList.add('visible');
       this.rainbowPillEl.textContent = `★ RAINBOW ${(rainbow.remainingMs / 1000).toFixed(1)}s`;
@@ -408,10 +419,15 @@ export class OvergrowthApp {
       this.rainbowPillEl.classList.remove('visible');
     }
 
-    // Belly order preview (front-to-back)
-    const sig = this.state.belly.join(',');
+    // Belly order preview (hidden before run starts on Title screen)
+    const sig = this.state.status === 'title' ? '__TITLE__' : this.state.belly.join(',');
     if (sig !== this.lastBellySignature) {
       this.lastBellySignature = sig;
+      if (this.state.status === 'title') {
+        this.bellyStripEl.innerHTML =
+          '<span class="belly-head-tag">BELLY</span><span class="belly-placeholder">Ready — match 3 behind head</span>';
+        return;
+      }
       const maxChips = 10;
       const visible = this.state.belly.slice(0, maxChips);
       const frontPrimed =

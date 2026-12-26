@@ -91,6 +91,7 @@ export class BoardRenderer {
   private cssSize = 320;
   private dpr = 1;
   private resizeObserver: ResizeObserver | null = null;
+  private resizeHandler: (() => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -108,6 +109,11 @@ export class BoardRenderer {
       if (target <= 0) return;
 
       const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const frame = this.canvas.parentElement;
+      if (frame) {
+        frame.style.width = `${target}px`;
+        frame.style.height = `${target}px`;
+      }
       if (target === this.cssSize && dpr === this.dpr) return;
 
       this.cssSize = target;
@@ -119,15 +125,24 @@ export class BoardRenderer {
       this.canvas.height = Math.round(target * dpr);
     };
 
+    this.resizeHandler = syncSize;
     syncSize();
     this.resizeObserver = new ResizeObserver(() => syncSize());
     this.resizeObserver.observe(container);
     window.addEventListener('resize', syncSize);
   }
 
+  public syncNow(): void {
+    this.resizeHandler?.();
+  }
+
   public destroy(): void {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    if (this.resizeHandler) {
+      window.removeEventListener('resize', this.resizeHandler);
+      this.resizeHandler = null;
+    }
   }
 
   public render(

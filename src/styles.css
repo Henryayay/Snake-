@@ -91,9 +91,10 @@ body {
 .stat-label {
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .stat-value {
@@ -113,7 +114,6 @@ body {
 
 .stat-value.gold-val {
   color: #ffe57f;
-  font-size: 16px;
 }
 
 .actions-group {
@@ -142,6 +142,12 @@ body {
 
 .icon-btn:active {
   transform: scale(0.92);
+}
+
+.icon-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+  pointer-events: none;
 }
 
 .icon-btn[aria-pressed='true'] {
@@ -270,6 +276,13 @@ body {
   margin-left: 2px;
 }
 
+.belly-placeholder {
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(148, 163, 184, 0.72);
+  letter-spacing: 0.02em;
+}
+
 .rainbow-pill {
   font-size: 10px;
   font-weight: 900;
@@ -303,6 +316,8 @@ body {
 
 .board-frame {
   position: relative;
+  aspect-ratio: 1 / 1;
+  flex: 0 0 auto;
   border-radius: 16px;
   overflow: hidden;
   box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.24), 0 16px 40px rgba(0, 0, 0, 0.55);
@@ -325,8 +340,9 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 14px;
   text-align: center;
+  overflow-y: auto;
   z-index: 10;
   opacity: 1;
   transition: opacity 0.16s ease;
@@ -549,6 +565,10 @@ body {
 }
 
 .dpad-btn {
+  appearance: none;
+  padding: 0;
+  font-family: inherit;
+  cursor: pointer;
   border-radius: 14px;
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: rgba(30, 41, 59, 0.88);
@@ -660,6 +680,20 @@ body {
   .hud-status {
     grid-area: status;
   }
+  .combo-row {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 5px 8px;
+    align-items: center;
+  }
+  .combo-badge {
+    justify-self: start;
+  }
+  .combo-track {
+    grid-column: 1 / -1;
+    width: 100%;
+    height: 9px;
+  }
   .dpad-wrap {
     grid-area: dpad;
     align-self: center;
@@ -668,6 +702,14 @@ body {
     width: 138px;
     height: 138px;
   }
+  .toast {
+    top: max(10px, env(safe-area-inset-top));
+    bottom: auto;
+    transform: translateX(-50%) translateY(-10px);
+  }
+  .toast.visible {
+    transform: translateX(-50%) translateY(0);
+  }
   .card {
     padding: 12px 14px;
     gap: 8px;
@@ -675,6 +717,29 @@ body {
   .rules-list {
     font-size: 11px;
     gap: 4px;
+  }
+}
+
+/* Narrow portrait screens (e.g. 375px - 420px phones) */
+@media (max-width: 420px) {
+  .hud-top {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .scores-group {
+    gap: 9px;
+  }
+  .stat-label {
+    font-size: 9px;
+    letter-spacing: 0.04em;
+  }
+  .stat-value {
+    font-size: 17px;
+  }
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 15px;
   }
 }
 

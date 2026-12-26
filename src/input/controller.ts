@@ -234,11 +234,23 @@ export class InputController {
       setActiveVisual(null);
     };
 
+    // Keyboard activation support for semantic D-pad <button> elements
+    const onClick = (e: MouseEvent) => {
+      if (e.detail !== 0) return; // mouse/touch already handled via mousedown/touchstart
+      const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-dir]');
+      const dir = btn?.dataset.dir as Direction | undefined;
+      if (dir) {
+        this.callbacks.onFirstGesture();
+        this.callbacks.onDirection(dir);
+      }
+    };
+
     container.addEventListener('touchstart', onTouchStart, { passive: false });
     container.addEventListener('touchmove', onTouchMove, { passive: false });
     container.addEventListener('touchend', onTouchEnd, { passive: true });
     container.addEventListener('touchcancel', onTouchEnd, { passive: true });
     container.addEventListener('mousedown', onMouseDown);
+    container.addEventListener('click', onClick);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
 
@@ -248,6 +260,7 @@ export class InputController {
       container.removeEventListener('touchend', onTouchEnd);
       container.removeEventListener('touchcancel', onTouchEnd);
       container.removeEventListener('mousedown', onMouseDown);
+      container.removeEventListener('click', onClick);
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     });
