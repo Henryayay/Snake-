@@ -3,7 +3,10 @@ import {
   COLOR_META,
   COMBO_APPLE_BUDGET,
   REGULAR_COLORS,
+  SENSITIVITY_ORDER,
+  SENSITIVITY_PRESETS,
   type AppleColor,
+  type SensitivityId,
 } from '../game/constants';
 import { advanceSimulation, createInitialState, queueDirection } from '../game/engine';
 import { createMulberry32, getDailySeedInfo, mathRng, type Rng } from '../game/rng';
@@ -16,9 +19,11 @@ import { pixelIcon, pixelShapeSvg } from './icons';
 import {
   loadBestScore,
   loadMutedPreference,
+  loadSensitivityPreference,
   loadThemePreference,
   saveBestScore,
   saveMutedPreference,
+  saveSensitivityPreference,
   saveThemePreference,
 } from './storage';
 import { THEME_ORDER, THEMES, applyThemeToDocument, type ThemeId } from './themes';
@@ -40,6 +45,7 @@ export class OvergrowthApp {
   private bestScore = 0;
   private isNewBest = false;
   private themeId: ThemeId;
+  private sensitivity: SensitivityId;
   private showRules = false;
   private hasSwipedInRun = false;
 
@@ -74,6 +80,7 @@ export class OvergrowthApp {
   constructor(root: HTMLElement) {
     this.root = root;
     this.themeId = loadThemePreference();
+    this.sensitivity = loadSensitivityPreference();
     applyThemeToDocument(THEMES[this.themeId]);
     this.sound = new SoundEngine(loadMutedPreference());
     this.bestScore = loadBestScore('overgrowth');
@@ -207,6 +214,7 @@ export class OvergrowthApp {
     this.input.attachSwipeAnywhere(this.root, {
       canSwipe: () => !this.showRules && this.state.status === 'playing',
       onSwipeVisual: (feedback) => this.showSwipePulse(feedback),
+      sensitivity: this.sensitivity,
     });
 
     this.muteToggleBtn.addEventListener('click', () => {
@@ -471,6 +479,41 @@ export class OvergrowthApp {
     }
   }
 
+  private renderSensitivityControl(): string {
+    const buttons = SENSITIVITY_ORDER.map((id) => {
+      const preset = SENSITIVITY_PRESETS[id];
+      const active = this.sensitivity === id ? ' active' : '';
+      return `<button type="button" class="seg-btn${active}" data-sens="${id}" aria-pressed="${this.sensitivity === id}">${preset.label}</button>`;
+    }).join('');
+    return `
+      <div class="setting-row" role="group" aria-label="Swipe sensitivity">
+        <span class="setting-label">SWIPE</span>
+        <div class="seg-pills">${buttons}</div>
+      </div>
+    `;
+  }
+
+  private bindSensitivityControls(): void {
+    const buttons = this.overlayEl.querySelectorAll<HTMLButtonElement>('[data-sens]');
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sound.unlock();
+        const id = btn.dataset.sens as SensitivityId;
+        this.sensitivity = id;
+        saveSensitivityPreference(id);
+        this.input.setSensitivity(id);
+        buttons.forEach((b) => {
+          const isActive = b.dataset.sens === id;
+          b.classList.toggle('active', isActive);
+          b.setAttribute('aria-pressed', String(isActive));
+        });
+        const label =
+          id === 'high' ? 'SWIPE HIGH (U-TURN)' : `SWIPE ${SENSITIVITY_PRESETS[id].label}`;
+        this.showToast(label);
+      });
+    });
+  }
+
   private renderOverlay(): void {
     const theme = THEMES[this.themeId];
 
@@ -525,6 +568,7 @@ export class OvergrowthApp {
             <button type="button" class="mode-btn ${this.mode === 'overgrowth' ? 'active' : ''}" data-mode="overgrowth">CLASSIC</button>
             <button type="button" class="mode-btn ${this.mode === 'daily' ? 'active' : ''}" data-mode="daily">DAILY ${daily.dateKey.slice(5)}</button>
           </div>
+          ${this.renderSensitivityControl()}
           <button type="button" class="primary-btn" id="btn-play">${pixelIcon('play', 14)}<span>PLAY</span></button>
           <button type="button" class="secondary-btn" id="btn-open-rules">${pixelIcon('info', 14)}<span>RULES</span></button>
           <p class="controls-hint">SWIPE ANYWHERE / ARROWS / WASD</p>
@@ -541,6 +585,8 @@ export class OvergrowthApp {
           this.renderOverlay();
         });
       });
+
+      this.bindSensitivityControls();
 
       this.overlayEl.querySelector('#btn-play')?.addEventListener('click', () => {
         this.sound.unlock();
@@ -560,6 +606,7 @@ export class OvergrowthApp {
         <div class="card" data-no-drag>
           <h2 class="game-title">PAUSED</h2>
           <p class="subtitle">Game paused. Rainbow timer is frozen.</p>
+          ${this.renderSensitivityControl()}
           <button type="button" class="primary-btn" id="btn-resume">${pixelIcon('play', 14)}<span>RESUME</span></button>
           <div class="btn-row">
             <button type="button" class="secondary-btn" id="btn-restart">${pixelIcon('restart', 14)}<span>RETRY</span></button>
@@ -567,6 +614,7 @@ export class OvergrowthApp {
           </div>
         </div>
       `;
+      this.bindSensitivityControls();
       this.overlayEl.querySelector('#btn-resume')?.addEventListener('click', () => {
         this.sound.unlock();
         this.resumeGame();

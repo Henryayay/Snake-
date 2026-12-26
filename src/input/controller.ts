@@ -1,3 +1,4 @@
+import { SENSITIVITY_PRESETS, type SensitivityId } from '../game/constants';
 import type { Direction } from '../game/types';
 import { SwipeRecognizer, type SwipeFeedback } from './gesture';
 
@@ -11,6 +12,7 @@ export interface InputCallbacks {
 export interface SwipeSurfaceOptions {
   canSwipe?: () => boolean;
   onSwipeVisual?: (feedback: SwipeFeedback) => void;
+  sensitivity?: SensitivityId;
 }
 
 const INTERACTIVE_SELECTOR = 'button, a, input, [data-no-drag]';
@@ -18,6 +20,8 @@ const INTERACTIVE_SELECTOR = 'button, a, input, [data-no-drag]';
 export class InputController {
   private callbacks: InputCallbacks;
   private cleanups: Array<() => void> = [];
+  private recognizer: SwipeRecognizer | null = null;
+  private sensitivity: SensitivityId = 'mid';
 
   constructor(callbacks: InputCallbacks) {
     this.callbacks = callbacks;
@@ -56,8 +60,17 @@ export class InputController {
     this.cleanups.push(() => window.removeEventListener('keydown', onKeyDown));
   }
 
+  public setSensitivity(id: SensitivityId): void {
+    this.sensitivity = id;
+    this.recognizer?.setConfig(SENSITIVITY_PRESETS[id]);
+  }
+
   public attachSwipeAnywhere(surface: HTMLElement, options?: SwipeSurfaceOptions): void {
-    const recognizer = new SwipeRecognizer();
+    if (options?.sensitivity) {
+      this.sensitivity = options.sensitivity;
+    }
+    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS[this.sensitivity]);
+    this.recognizer = recognizer;
     let activePointerId: number | null = null;
 
     const cancelSwipe = () => {
@@ -123,6 +136,9 @@ export class InputController {
 
     this.cleanups.push(() => {
       cancelSwipe();
+      if (this.recognizer === recognizer) {
+        this.recognizer = null;
+      }
       surface.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);

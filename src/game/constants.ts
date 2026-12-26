@@ -20,9 +20,49 @@ export const SCORE_GRAZE = 5;
 export const MAX_GRAZES_PER_APPLE = 4;
 export const MATCH_BASE_SCORE = 150;
 
-export const SWIPE_MOVE_THRESHOLD_PX = 28;
-export const SWIPE_RELEASE_THRESHOLD_PX = 20;
-export const SWIPE_AXIS_RATIO = 1.25;
+export const SWIPE_MOVE_THRESHOLD_PX = 24;
+export const SWIPE_RELEASE_THRESHOLD_PX = 16;
+export const SWIPE_AXIS_RATIO = 1.2;
+
+export type SensitivityId = 'low' | 'mid' | 'high';
+
+export const SENSITIVITY_ORDER: readonly SensitivityId[] = ['low', 'mid', 'high'];
+
+export interface SwipePreset {
+  label: string;
+  moveThreshold: number;
+  releaseThreshold: number;
+  axisRatio: number;
+  allowChain: boolean;
+  chainThreshold: number;
+}
+
+export const SENSITIVITY_PRESETS: Record<SensitivityId, SwipePreset> = {
+  low: {
+    label: 'LOW',
+    moveThreshold: 36,
+    releaseThreshold: 26,
+    axisRatio: 1.3,
+    allowChain: false,
+    chainThreshold: 36,
+  },
+  mid: {
+    label: 'MID',
+    moveThreshold: 24,
+    releaseThreshold: 16,
+    axisRatio: 1.2,
+    allowChain: false,
+    chainThreshold: 24,
+  },
+  high: {
+    label: 'HIGH',
+    moveThreshold: 18,
+    releaseThreshold: 13,
+    axisRatio: 1.15,
+    allowChain: true,
+    chainThreshold: 22,
+  },
+};
 
 export const REGULAR_COLORS = ['red', 'cyan', 'lime', 'violet'] as const;
 
@@ -81,4 +121,5 @@ export const STORAGE_KEYS = {
   highScoreDaily: 'overgrowth_daily_best_v1',
   muted: 'overgrowth_muted_v1',
   theme: 'overgrowth_theme_v1',
+  sensitivity: 'overgrowth_sensitivity_v1',
 } as const;

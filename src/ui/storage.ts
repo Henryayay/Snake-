@@ -1,4 +1,4 @@
-import { STORAGE_KEYS } from '../game/constants';
+import { STORAGE_KEYS, type SensitivityId } from '../game/constants';
 import type { GameMode } from '../game/types';
 import type { ThemeId } from './themes';
 
@@ -67,4 +67,16 @@ export function loadThemePreference(): ThemeId {
 
 export function saveThemePreference(theme: ThemeId): void {
   safeSet(STORAGE_KEYS.theme, theme);
+}
+
+export function loadSensitivityPreference(): SensitivityId {
+  const raw = safeGet(STORAGE_KEYS.sensitivity);
+  if (raw === 'low' || raw === 'mid' || raw === 'high') {
+    return raw;
+  }
+  return 'mid';
+}
+
+export function saveSensitivityPreference(id: SensitivityId): void {
+  safeSet(STORAGE_KEYS.sensitivity, id);
 }

@@ -60,7 +60,7 @@ body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 10px;
   min-height: 0;
 }
@@ -171,7 +171,8 @@ body {
 }
 
 .cabinet-outer {
-  flex: 0 0 auto;
+  flex: 1 1 auto;
+  min-height: 0;
   width: 100%;
   max-width: 100%;
   display: flex;
@@ -507,6 +508,56 @@ body {
   color: var(--accent-ink);
 }
 
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--bg-inset);
+  padding: 3px 4px 3px 8px;
+  border: 2px solid var(--border);
+}
+
+.setting-label {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.seg-pills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+
+.seg-btn {
+  appearance: none;
+  border: 2px solid transparent;
+  padding: 4px 4px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.seg-btn:hover:not(.active) {
+  color: var(--ink);
+}
+
+.seg-btn.active {
+  background: var(--accent);
+  border-color: var(--border-strong);
+  color: var(--accent-ink);
+}
+
 .primary-btn,
 .secondary-btn {
   appearance: none;
@@ -781,8 +832,12 @@ body {
   }
 
   .card {
-    padding: 12px;
-    gap: 8px;
+    padding: 10px 12px;
+    gap: 7px;
+  }
+
+  .seg-btn {
+    padding: 4px 2px;
   }
 
   .rules-list {
