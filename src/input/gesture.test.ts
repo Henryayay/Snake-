@@ -3,137 +3,215 @@ import { SENSITIVITY_PRESETS } from '../game/constants';
 import { SwipeRecognizer } from './gesture';
 
 describe('SwipeRecognizer', () => {
-  it('LOW preset rejects 24px moves, commits at 36px, and locks out follow-through', () => {
-    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.low);
-    recognizer.start(100, 100);
+  it('fires only the initial swipe when a quick flick curves and lifts within graceMs', () => {
+    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
+    const started = recognizer.start(100, 100);
+    expect(started).toEqual({
+      feedback: null,
+      dragAnchor: { active: false, x: 0, y: 0, direction: null },
+    });
+    expect(recognizer.getPhase()).toBe('swipe');
 
-    expect(recognizer.move(124, 100)).toBeNull();
-    expect(recognizer.move(135, 100)).toBeNull();
-    expect(recognizer.getPhase()).toBe('tracking');
+    const first = recognizer.move(122, 100, 20);
+    expect(first).toEqual({
+      feedback: { x: 122, y: 100, direction: 'RIGHT' },
+      dragAnchor: { active: false, x: 0, y: 0, direction: null },
+    });
+    expect(recognizer.getPhase()).toBe('post_swipe');
 
-    expect(recognizer.move(136, 100)).toEqual({ x: 136, y: 100, direction: 'RIGHT' });
-    expect(recognizer.getPhase()).toBe('committed');
+    const followUp1 = recognizer.move(150, 145, 55);
+    expect(followUp1.feedback).toBeNull();
+    expect(followUp1.dragAnchor.active).toBe(false);
+    expect(recognizer.getPhase()).toBe('post_swipe');
 
-    expect(recognizer.move(136, 40)).toBeNull();
-    expect(recognizer.move(80, 100)).toBeNull();
-    expect(recognizer.end(80, 40)).toBeNull();
+    const followUp2 = recognizer.move(155, 195, 94);
+    expect(followUp2.feedback).toBeNull();
+    expect(followUp2.dragAnchor.active).toBe(false);
+    expect(recognizer.getPhase()).toBe('post_swipe');
+
+    const released = recognizer.end(160, 220);
+    expect(released).toEqual({
+      feedback: null,
+      dragAnchor: { active: false, x: 0, y: 0, direction: null },
+    });
     expect(recognizer.getPhase()).toBe('idle');
   });
 
-  it('LOW preset commits a 26px flick on release and rejects sub-26px jitter', () => {
-    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.low);
-    recognizer.start(100, 100);
-    expect(recognizer.move(125, 100)).toBeNull();
-    expect(recognizer.end(125, 100)).toBeNull();
-
-    recognizer.start(100, 100);
-    expect(recognizer.move(126, 100)).toBeNull();
-    expect(recognizer.end(126, 100)).toEqual({ x: 126, y: 100, direction: 'RIGHT' });
-    expect(recognizer.getPhase()).toBe('idle');
-  });
-
-  it('MID preset ignores sub-16px jitter and commits at 24px in any cardinal direction', () => {
+  it('commits a 15px short flick on release for MID and rejects 14px jitter', () => {
     const jitter = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
     jitter.start(100, 100);
-    expect(jitter.move(115, 100)).toBeNull();
-    expect(jitter.end(115, 100)).toBeNull();
+    expect(jitter.move(114, 100, 15).feedback).toBeNull();
+    expect(jitter.end(114, 100).feedback).toBeNull();
     expect(jitter.getPhase()).toBe('idle');
 
     const cases = [
-      { dx: 24, dy: 0, expected: 'RIGHT' },
-      { dx: -24, dy: 2, expected: 'LEFT' },
-      { dx: 2, dy: -24, expected: 'UP' },
-      { dx: -3, dy: 26, expected: 'DOWN' },
-    ] as const;
-
-    for (const c of cases) {
-      const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
-      recognizer.start(200, 200);
-      expect(recognizer.move(200 + c.dx, 200 + c.dy)).toEqual({
-        x: 200 + c.dx,
-        y: 200 + c.dy,
-        direction: c.expected,
-      });
-      expect(recognizer.getPhase()).toBe('committed');
-    }
-  });
-
-  it('MID preset commits 16px-23px flicks on release and locks out curved follow-through', () => {
-    const cases = [
-      { dx: 16, dy: 0, expected: 'RIGHT' },
-      { dx: -23, dy: 2, expected: 'LEFT' },
-      { dx: 0, dy: -18, expected: 'UP' },
-      { dx: 2, dy: 20, expected: 'DOWN' },
+      { dx: 15, dy: 0, expected: 'RIGHT' },
+      { dx: -15, dy: 2, expected: 'LEFT' },
+      { dx: 0, dy: -15, expected: 'UP' },
+      { dx: 2, dy: 15, expected: 'DOWN' },
     ] as const;
 
     for (const c of cases) {
       const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
       recognizer.start(120, 120);
-      expect(recognizer.move(120 + c.dx, 120 + c.dy)).toBeNull();
+      expect(recognizer.move(120 + c.dx, 120 + c.dy, 16).feedback).toBeNull();
       expect(recognizer.end(120 + c.dx, 120 + c.dy)).toEqual({
-        x: 120 + c.dx,
-        y: 120 + c.dy,
-        direction: c.expected,
+        feedback: { x: 120 + c.dx, y: 120 + c.dy, direction: c.expected },
+        dragAnchor: { active: false, x: 0, y: 0, direction: null },
       });
+      expect(recognizer.getPhase()).toBe('idle');
     }
-
-    const locked = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
-    locked.start(150, 150);
-    expect(locked.move(176, 150)).toEqual({ x: 176, y: 150, direction: 'RIGHT' });
-    expect(locked.move(176, 90)).toBeNull();
-    expect(locked.move(100, 150)).toBeNull();
-    expect(locked.end(100, 90)).toBeNull();
   });
 
-  it('HIGH preset commits at 18px, ratchets forward, chains a 1-stroke U-turn, and ignores end after commit', () => {
-    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.high);
+  it('auto-transitions into drag past graceMs and fires a 1-stroke U-turn with zero lost displacement', () => {
+    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
     recognizer.start(200, 200);
 
-    expect(recognizer.move(200, 183)).toBeNull();
-    expect(recognizer.move(200, 182)).toEqual({ x: 200, y: 182, direction: 'UP' });
-    expect(recognizer.getPhase()).toBe('tracking');
+    const up = recognizer.move(200, 178, 10);
+    expect(up.feedback).toEqual({ x: 200, y: 178, direction: 'UP' });
+    expect(up.dragAnchor.active).toBe(false);
+    expect(recognizer.getPhase()).toBe('post_swipe');
 
-    expect(recognizer.move(200, 150)).toBeNull();
-    expect(recognizer.move(178, 150)).toEqual({ x: 178, y: 150, direction: 'LEFT' });
-    expect(recognizer.getPhase()).toBe('tracking');
+    const leftTurn = recognizer.move(174, 178, 85);
+    expect(leftTurn).toEqual({
+      feedback: { x: 174, y: 178, direction: 'LEFT' },
+      dragAnchor: { active: true, x: 174, y: 178, direction: 'LEFT' },
+    });
+    expect(recognizer.getPhase()).toBe('drag');
 
-    expect(recognizer.end(178, 170)).toBeNull();
+    const downTurn = recognizer.move(174, 204, 130);
+    expect(downTurn).toEqual({
+      feedback: { x: 174, y: 204, direction: 'DOWN' },
+      dragAnchor: { active: true, x: 174, y: 204, direction: 'DOWN' },
+    });
+
+    const released = recognizer.end(174, 230);
+    expect(released).toEqual({
+      feedback: null,
+      dragAnchor: { active: false, x: 0, y: 0, direction: null },
+    });
     expect(recognizer.getPhase()).toBe('idle');
   });
 
-  it('HIGH preset commits a 13px release flick when uncommitted and supports dynamic setConfig', () => {
-    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.low);
-    recognizer.setConfig(SENSITIVITY_PRESETS.high);
+  it('promotes post_swipe to drag cleanly via promoteHold when finger stays still', () => {
+    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
+    expect(recognizer.promoteHold()).toEqual({ active: false, x: 0, y: 0, direction: null });
 
     recognizer.start(100, 100);
-    expect(recognizer.move(113, 100)).toBeNull();
-    expect(recognizer.end(113, 100)).toEqual({ x: 113, y: 100, direction: 'RIGHT' });
-    expect(recognizer.getPhase()).toBe('idle');
+    expect(recognizer.promoteHold()).toEqual({ active: false, x: 0, y: 0, direction: null });
+    expect(recognizer.getPhase()).toBe('swipe');
+
+    recognizer.move(122, 100, 10);
+    expect(recognizer.getPhase()).toBe('post_swipe');
+
+    const promoted = recognizer.promoteHold();
+    expect(promoted).toEqual({ active: true, x: 122, y: 100, direction: 'RIGHT' });
+    expect(recognizer.getPhase()).toBe('drag');
+
+    const turnDown = recognizer.move(122, 126, 120);
+    expect(turnDown).toEqual({
+      feedback: { x: 122, y: 126, direction: 'DOWN' },
+      dragAnchor: { active: true, x: 122, y: 126, direction: 'DOWN' },
+    });
   });
 
-  it('rejects ambiguous 45-degree diagonals on both move and release', () => {
-    const recognizer = new SwipeRecognizer();
+  it('ratchets forward during post_swipe and drag so perpendicular turns stay crisp after long pulls', () => {
+    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
+    recognizer.start(200, 300);
+
+    expect(recognizer.move(200, 278, 10).feedback).toEqual({ x: 200, y: 278, direction: 'UP' });
+
+    const gracePull = recognizer.move(200, 220, 40);
+    expect(gracePull.feedback).toBeNull();
+    expect(gracePull.dragAnchor.active).toBe(false);
+
+    const enterDrag = recognizer.move(200, 180, 95);
+    expect(enterDrag.feedback).toBeNull();
+    expect(enterDrag.dragAnchor).toEqual({ active: true, x: 200, y: 180, direction: 'UP' });
+    expect(recognizer.getPhase()).toBe('drag');
+
+    const moreForward = recognizer.move(200, 120, 130);
+    expect(moreForward.feedback).toBeNull();
+    expect(moreForward.dragAnchor).toEqual({ active: true, x: 200, y: 120, direction: 'UP' });
+
+    expect(recognizer.move(175, 120, 150).feedback).toBeNull();
+
+    const turnLeft = recognizer.move(174, 120, 165);
+    expect(turnLeft).toEqual({
+      feedback: { x: 174, y: 120, direction: 'LEFT' },
+      dragAnchor: { active: true, x: 174, y: 120, direction: 'LEFT' },
+    });
+  });
+
+  it('enforces LOW, MID, and HIGH preset bounds and supports dynamic setConfig', () => {
+    const low = new SwipeRecognizer(SENSITIVITY_PRESETS.low);
+    expect(low.getGraceMs()).toBe(95);
+    low.start(100, 100);
+    expect(low.move(131, 100, 10).feedback).toBeNull();
+    expect(low.move(132, 100, 20).feedback).toEqual({ x: 132, y: 100, direction: 'RIGHT' });
+    expect(low.move(132, 134, 114).feedback).toBeNull();
+    expect(low.getPhase()).toBe('post_swipe');
+    expect(low.move(132, 133, 115).feedback).toBeNull();
+    expect(low.getPhase()).toBe('drag');
+    expect(low.move(132, 134, 120).feedback).toEqual({ x: 132, y: 134, direction: 'DOWN' });
+
+    low.start(100, 100);
+    expect(low.end(123, 100).feedback).toBeNull();
+    low.start(100, 100);
+    expect(low.end(124, 100).feedback).toEqual({ x: 124, y: 100, direction: 'RIGHT' });
+
+    const high = new SwipeRecognizer(SENSITIVITY_PRESETS.low);
+    high.setConfig(SENSITIVITY_PRESETS.high);
+    expect(high.getGraceMs()).toBe(55);
+    high.start(100, 100);
+    expect(high.move(115, 100, 10).feedback).toBeNull();
+    expect(high.move(116, 100, 20).feedback).toEqual({ x: 116, y: 100, direction: 'RIGHT' });
+    expect(high.move(116, 120, 74).feedback).toBeNull();
+    expect(high.move(116, 120, 75).feedback).toEqual({ x: 116, y: 120, direction: 'DOWN' });
+
+    high.start(100, 100);
+    expect(high.end(111, 100).feedback).toBeNull();
+    high.start(100, 100);
+    expect(high.end(112, 100).feedback).toEqual({ x: 112, y: 100, direction: 'RIGHT' });
+  });
+
+  it('rejects ambiguous diagonals during swipe, release, and drag', () => {
+    const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.mid);
     recognizer.start(100, 100);
 
-    expect(recognizer.move(135, 135)).toBeNull();
-    expect(recognizer.move(132, 130)).toBeNull();
-    expect(recognizer.getPhase()).toBe('tracking');
+    expect(recognizer.move(135, 135, 15).feedback).toBeNull();
+    expect(recognizer.move(130, 128, 25).feedback).toBeNull();
+    expect(recognizer.getPhase()).toBe('swipe');
 
-    expect(recognizer.end(125, 125)).toBeNull();
+    expect(recognizer.end(125, 125).feedback).toBeNull();
     expect(recognizer.getPhase()).toBe('idle');
+
+    recognizer.start(100, 100);
+    expect(recognizer.move(122, 100, 10).feedback?.direction).toBe('RIGHT');
+    recognizer.promoteHold();
+    expect(recognizer.move(122 - 30, 100 + 30, 100).feedback).toBeNull();
   });
 
-  it('resets cleanly to idle on cancel without emitting and ignores idle moves', () => {
+  it('resets cleanly on cancel and ignores moves and ends while idle', () => {
     const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS.high);
-    expect(recognizer.move(200, 100)).toBeNull();
-    expect(recognizer.end(200, 100)).toBeNull();
+    expect(recognizer.move(200, 100, 10)).toEqual({
+      feedback: null,
+      dragAnchor: { active: false, x: 0, y: 0, direction: null },
+    });
+    expect(recognizer.end(200, 100)).toEqual({
+      feedback: null,
+      dragAnchor: { active: false, x: 0, y: 0, direction: null },
+    });
 
     recognizer.start(100, 100);
-    expect(recognizer.move(118, 100)).toEqual({ x: 118, y: 100, direction: 'RIGHT' });
-    recognizer.cancel();
+    expect(recognizer.move(116, 100, 10).feedback).toEqual({ x: 116, y: 100, direction: 'RIGHT' });
+    recognizer.promoteHold();
+    expect(recognizer.getPhase()).toBe('drag');
+
+    expect(recognizer.cancel()).toEqual({ active: false, x: 0, y: 0, direction: null });
     expect(recognizer.getPhase()).toBe('idle');
 
-    expect(recognizer.move(118, 60)).toBeNull();
-    expect(recognizer.end(118, 60)).toBeNull();
+    expect(recognizer.move(116, 60, 100).feedback).toBeNull();
+    expect(recognizer.end(116, 60).feedback).toBeNull();
   });
 });

@@ -396,6 +396,45 @@ body {
   opacity: 0;
 }
 
+.drag-anchor-pip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+  z-index: 29;
+  display: none;
+  will-change: transform;
+}
+
+.drag-anchor-pip.active {
+  display: block;
+  opacity: 0.75;
+}
+
+.drag-anchor-pip::before,
+.drag-anchor-pip::after {
+  content: '';
+  position: absolute;
+  background: var(--accent);
+  box-shadow: 1px 1px 0 var(--shadow);
+}
+
+.drag-anchor-pip::before {
+  top: 4px;
+  left: 0;
+  width: 10px;
+  height: 2px;
+}
+
+.drag-anchor-pip::after {
+  top: 0;
+  left: 4px;
+  width: 2px;
+  height: 10px;
+}
+
 .swipe-pulse {
   position: fixed;
   inset: 0;

@@ -20,9 +20,12 @@ export const SCORE_GRAZE = 5;
 export const MAX_GRAZES_PER_APPLE = 4;
 export const MATCH_BASE_SCORE = 150;
 
-export const SWIPE_MOVE_THRESHOLD_PX = 24;
-export const SWIPE_RELEASE_THRESHOLD_PX = 16;
+export const SWIPE_MOVE_THRESHOLD_PX = 22;
+export const SWIPE_RELEASE_THRESHOLD_PX = 15;
 export const SWIPE_AXIS_RATIO = 1.2;
+export const SWIPE_GRACE_MS = 75;
+export const SWIPE_DRAG_THRESHOLD_PX = 26;
+export const SWIPE_DRAG_AXIS_RATIO = 1.2;
 
 export type SensitivityId = 'low' | 'mid' | 'high';
 
@@ -33,34 +36,38 @@ export interface SwipePreset {
   moveThreshold: number;
   releaseThreshold: number;
   axisRatio: number;
-  allowChain: boolean;
-  chainThreshold: number;
+  graceMs: number;
+  dragThreshold: number;
+  dragAxisRatio: number;
 }
 
 export const SENSITIVITY_PRESETS: Record<SensitivityId, SwipePreset> = {
   low: {
     label: 'LOW',
-    moveThreshold: 36,
-    releaseThreshold: 26,
-    axisRatio: 1.3,
-    allowChain: false,
-    chainThreshold: 36,
+    moveThreshold: 32,
+    releaseThreshold: 24,
+    axisRatio: 1.28,
+    graceMs: 95,
+    dragThreshold: 34,
+    dragAxisRatio: 1.25,
   },
   mid: {
     label: 'MID',
-    moveThreshold: 24,
-    releaseThreshold: 16,
+    moveThreshold: 22,
+    releaseThreshold: 15,
     axisRatio: 1.2,
-    allowChain: false,
-    chainThreshold: 24,
+    graceMs: 75,
+    dragThreshold: 26,
+    dragAxisRatio: 1.2,
   },
   high: {
     label: 'HIGH',
-    moveThreshold: 18,
-    releaseThreshold: 13,
+    moveThreshold: 16,
+    releaseThreshold: 12,
     axisRatio: 1.15,
-    allowChain: true,
-    chainThreshold: 22,
+    graceMs: 55,
+    dragThreshold: 20,
+    dragAxisRatio: 1.15,
   },
 };
 

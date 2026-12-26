@@ -12,7 +12,7 @@ import { advanceSimulation, createInitialState, queueDirection } from '../game/e
 import { createMulberry32, getDailySeedInfo, mathRng, type Rng } from '../game/rng';
 import type { Direction, GameEvent, GameMode, GameState } from '../game/types';
 import { InputController } from '../input/controller';
-import type { SwipeFeedback } from '../input/gesture';
+import type { DragAnchorState, SwipeFeedback } from '../input/gesture';
 import { EffectsManager } from '../render/effects';
 import { BoardRenderer } from '../render/renderer';
 import { pixelIcon, pixelShapeSvg } from './icons';
@@ -72,6 +72,7 @@ export class OvergrowthApp {
   private overlayEl!: HTMLElement;
   private swipeHintEl!: HTMLElement;
   private swipeChevronEl!: HTMLElement;
+  private dragAnchorEl!: HTMLElement;
   private toastEl!: HTMLElement;
 
   private lastBellySignature = '';
@@ -146,6 +147,8 @@ export class OvergrowthApp {
         </div>
       </div>
 
+      <div class="drag-anchor-pip" id="drag-anchor-pip" aria-hidden="true"></div>
+
       <div class="swipe-pulse" aria-hidden="true">
         <div class="swipe-chevron" id="swipe-chevron"></div>
       </div>
@@ -166,6 +169,7 @@ export class OvergrowthApp {
     this.overlayEl = this.root.querySelector('#game-overlay')!;
     this.swipeHintEl = this.root.querySelector('#swipe-hint')!;
     this.swipeChevronEl = this.root.querySelector('#swipe-chevron')!;
+    this.dragAnchorEl = this.root.querySelector('#drag-anchor-pip')!;
     this.toastEl = this.root.querySelector('#toast')!;
   }
 
@@ -214,6 +218,7 @@ export class OvergrowthApp {
     this.input.attachSwipeAnywhere(this.root, {
       canSwipe: () => !this.showRules && this.state.status === 'playing',
       onSwipeVisual: (feedback) => this.showSwipePulse(feedback),
+      onDragAnchor: (anchor) => this.updateDragAnchor(anchor),
       sensitivity: this.sensitivity,
     });
 
@@ -245,6 +250,8 @@ export class OvergrowthApp {
       this.sound.unlock();
       if (this.state.status === 'playing') {
         this.state.status = 'paused';
+        this.hideSwipePulse();
+        this.hideDragAnchor();
       }
       this.showRules = !this.showRules;
       this.syncHud();
@@ -259,6 +266,8 @@ export class OvergrowthApp {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.state.status === 'playing') {
         this.state.status = 'paused';
+        this.hideSwipePulse();
+        this.hideDragAnchor();
         this.syncHud();
         this.renderOverlay();
       }
@@ -286,6 +295,19 @@ export class OvergrowthApp {
     this.swipeChevronEl.classList.remove('visible');
   }
 
+  private updateDragAnchor(anchor: DragAnchorState): void {
+    if (!anchor.active) {
+      this.dragAnchorEl.classList.remove('active');
+      return;
+    }
+    this.dragAnchorEl.style.transform = `translate(${Math.round(anchor.x - 5)}px, ${Math.round(anchor.y - 5)}px)`;
+    this.dragAnchorEl.classList.add('active');
+  }
+
+  private hideDragAnchor(): void {
+    this.dragAnchorEl.classList.remove('active');
+  }
+
   private handleDirectionInput(dir: Direction): void {
     if (this.showRules) return;
     if (this.state.status === 'title') {
@@ -306,6 +328,7 @@ export class OvergrowthApp {
     this.hasSwipedInRun = false;
     this.swipeHintEl.classList.remove('faded');
     this.hideSwipePulse();
+    this.hideDragAnchor();
 
     let dailyDateKey: string | null = null;
     if (mode === 'daily') {
@@ -340,6 +363,7 @@ export class OvergrowthApp {
     if (this.state.status === 'playing') {
       this.state.status = 'paused';
       this.hideSwipePulse();
+      this.hideDragAnchor();
       this.syncHud();
       this.renderOverlay();
     } else if (this.state.status === 'paused') {
@@ -381,6 +405,7 @@ export class OvergrowthApp {
           break;
         case 'game_over': {
           this.hideSwipePulse();
+          this.hideDragAnchor();
           const prevBest = this.bestScore;
           const updatedBest = saveBestScore(
             this.state.mode,
@@ -507,9 +532,7 @@ export class OvergrowthApp {
           b.classList.toggle('active', isActive);
           b.setAttribute('aria-pressed', String(isActive));
         });
-        const label =
-          id === 'high' ? 'SWIPE HIGH (U-TURN)' : `SWIPE ${SENSITIVITY_PRESETS[id].label}`;
-        this.showToast(label);
+        this.showToast(`SWIPE ${SENSITIVITY_PRESETS[id].label}`);
       });
     });
   }
@@ -667,6 +690,7 @@ export class OvergrowthApp {
       this.hasSwipedInRun = false;
       this.swipeHintEl.classList.remove('faded');
       this.hideSwipePulse();
+      this.hideDragAnchor();
       this.state = createInitialState({ mode: this.mode, status: 'title', rng: mathRng });
       this.effects.clear();
       this.lastBellySignature = '';
@@ -742,6 +766,7 @@ export class OvergrowthApp {
     window.cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.toastTimeout);
     window.clearTimeout(this.swipePulseTimeout);
+    this.hideDragAnchor();
     this.input.destroy();
     this.renderer.destroy();
   }

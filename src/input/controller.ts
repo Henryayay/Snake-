@@ -1,6 +1,11 @@
 import { SENSITIVITY_PRESETS, type SensitivityId } from '../game/constants';
 import type { Direction } from '../game/types';
-import { SwipeRecognizer, type SwipeFeedback } from './gesture';
+import {
+  SwipeRecognizer,
+  type DragAnchorState,
+  type GestureStepResult,
+  type SwipeFeedback,
+} from './gesture';
 
 export interface InputCallbacks {
   onDirection: (dir: Direction) => void;
@@ -12,6 +17,7 @@ export interface InputCallbacks {
 export interface SwipeSurfaceOptions {
   canSwipe?: () => boolean;
   onSwipeVisual?: (feedback: SwipeFeedback) => void;
+  onDragAnchor?: (anchor: DragAnchorState) => void;
   sensitivity?: SensitivityId;
 }
 
@@ -72,17 +78,41 @@ export class InputController {
     const recognizer = new SwipeRecognizer(SENSITIVITY_PRESETS[this.sensitivity]);
     this.recognizer = recognizer;
     let activePointerId: number | null = null;
+    let holdTimer: number | null = null;
 
-    const cancelSwipe = () => {
-      if (activePointerId === null) return;
-      activePointerId = null;
-      recognizer.cancel();
+    const clearHoldTimer = () => {
+      if (holdTimer !== null) {
+        window.clearTimeout(holdTimer);
+        holdTimer = null;
+      }
     };
 
-    const emitFeedback = (feedback: SwipeFeedback | null) => {
-      if (!feedback) return;
-      options?.onSwipeVisual?.(feedback);
-      this.callbacks.onDirection(feedback.direction);
+    const cancelSwipe = () => {
+      clearHoldTimer();
+      if (activePointerId === null) return;
+      activePointerId = null;
+      options?.onDragAnchor?.(recognizer.cancel());
+    };
+
+    const scheduleHoldTimer = () => {
+      clearHoldTimer();
+      holdTimer = window.setTimeout(() => {
+        holdTimer = null;
+        if (activePointerId === null) return;
+        if (options?.canSwipe && !options.canSwipe()) {
+          cancelSwipe();
+          return;
+        }
+        options?.onDragAnchor?.(recognizer.promoteHold());
+      }, recognizer.getGraceMs());
+    };
+
+    const applyStep = (result: GestureStepResult) => {
+      options?.onDragAnchor?.(result.dragAnchor);
+      if (result.feedback) {
+        options?.onSwipeVisual?.(result.feedback);
+        this.callbacks.onDirection(result.feedback.direction);
+      }
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -95,8 +125,9 @@ export class InputController {
       if (target?.closest(INTERACTIVE_SELECTOR)) return;
       if (options?.canSwipe && !options.canSwipe()) return;
 
+      clearHoldTimer();
       activePointerId = e.pointerId;
-      recognizer.start(e.clientX, e.clientY);
+      applyStep(recognizer.start(e.clientX, e.clientY));
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -108,19 +139,30 @@ export class InputController {
       }
 
       if (e.cancelable) e.preventDefault();
-      emitFeedback(recognizer.move(e.clientX, e.clientY));
+      const prevPhase = recognizer.getPhase();
+      const result = recognizer.move(e.clientX, e.clientY, e.timeStamp);
+      const nextPhase = recognizer.getPhase();
+
+      if (prevPhase !== 'post_swipe' && nextPhase === 'post_swipe') {
+        scheduleHoldTimer();
+      } else if (nextPhase === 'drag') {
+        clearHoldTimer();
+      }
+
+      applyStep(result);
     };
 
     const onPointerUp = (e: PointerEvent) => {
       if (activePointerId === null || e.pointerId !== activePointerId) return;
+      clearHoldTimer();
       activePointerId = null;
 
       if (options?.canSwipe && !options.canSwipe()) {
-        recognizer.cancel();
+        options?.onDragAnchor?.(recognizer.cancel());
         return;
       }
 
-      emitFeedback(recognizer.end(e.clientX, e.clientY));
+      applyStep(recognizer.end(e.clientX, e.clientY));
     };
 
     const onPointerCancel = (e: PointerEvent) => {

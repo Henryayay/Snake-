@@ -16,7 +16,7 @@ A minimalist retro arcade web game combining classic `16 × 16` Snake tension wi
 
 ## Controls
 
-- **Mobile Touch (Swipe Anywhere):** Swipe anywhere on the screen (`28px` move threshold or `20px` flick on release). Each gesture commits at most one turn to prevent accidental double-turns.
+- **Mobile Touch (Swipe + Auto-Drag):** Swipe anywhere on the screen. A quick flick-and-lift fires a single turn (ignoring curved lift-off during a brief grace window), while keeping your finger down transitions automatically into continuous drag mode for effortless 1-stroke U-turns. Configurable with `LOW | MID | HIGH` sensitivity presets.
 - **Desktop Keyboard:** Arrow keys / `WASD` to steer (2-step directional input buffer), `Space` / `P` / `Esc` to pause, `Enter` / `R` to start or restart.
 
 ## Development
