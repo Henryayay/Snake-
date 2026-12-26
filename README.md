@@ -1,5 +1,7 @@
 # SNAKE MATCH-3: OVERGROWTH
 
+**Play Live (Mobile & Desktop PWA):** https://henryayay.github.io/Snake-/
+
 A fast-paced, mobile-first arcade web game combining classic `16 × 16` Snake tension with Match-3 belly digestion, permanent Gold Tail overgrowth, and 7-second Combo Streaks.
 
 ## Core Rules
