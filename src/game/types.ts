@@ -26,6 +26,8 @@ export interface GameState {
   segments: Point[];
   prevSegments: Point[];
   direction: Direction;
+  prevDirection: Direction;
+  didTurnThisTick: boolean;
   inputQueue: Direction[];
   belly: AppleColor[];
   armoredTailCount: number;

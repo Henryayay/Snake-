@@ -8,6 +8,7 @@ import {
   MAX_GRAZES_PER_APPLE,
   MIN_TICK_MS,
   RAINBOW_LIFETIME_MS,
+  TURN_SLOWDOWN_FACTOR,
 } from './constants';
 import {
   advanceSimulation,
@@ -355,6 +356,33 @@ describe('Digestion, Overgrowth, Combos, Scoring & Rainbow Timers', () => {
     expect(computeTickMs(12, 6)).toBeLessThan(BASE_TICK_MS);
     expect(computeTickMs(12, 6)).toBeGreaterThan(MIN_TICK_MS);
     expect(computeTickMs(100, 50)).toBe(MIN_TICK_MS);
+    expect(computeTickMs(3, 0, true)).toBe(Math.round(BASE_TICK_MS * TURN_SLOWDOWN_FACTOR));
+    expect(computeTickMs(100, 50, true)).toBe(Math.round(MIN_TICK_MS * TURN_SLOWDOWN_FACTOR));
+  });
+
+  it('slows down slightly on a turn tick and restores cruising speed when moving straight', () => {
+    const state = makePlayingState();
+    state.apples = [
+      { id: 1, pos: { x: 0, y: 0 }, color: 'red', remainingMs: null, spawnedAtMs: 0 },
+      { id: 2, pos: { x: 1, y: 0 }, color: 'cyan', remainingMs: null, spawnedAtMs: 0 },
+    ];
+
+    stepTick(state, createMulberry32(1));
+    expect(state.didTurnThisTick).toBe(false);
+    expect(state.tickMs).toBe(BASE_TICK_MS);
+
+    queueDirection(state, 'UP');
+    stepTick(state, createMulberry32(2));
+    expect(state.didTurnThisTick).toBe(true);
+    expect(state.prevDirection).toBe('RIGHT');
+    expect(state.direction).toBe('UP');
+    expect(state.tickMs).toBe(Math.round(BASE_TICK_MS * TURN_SLOWDOWN_FACTOR));
+    expect(state.tickMs).toBeGreaterThan(BASE_TICK_MS);
+
+    stepTick(state, createMulberry32(3));
+    expect(state.didTurnThisTick).toBe(false);
+    expect(state.prevDirection).toBe('UP');
+    expect(state.tickMs).toBe(BASE_TICK_MS);
   });
 
   it('triggers rainbow wildcard match and awards +25 apple plus match score', () => {

@@ -16,6 +16,7 @@ import {
   SCORE_RAINBOW_APPLE,
   SCORE_REGULAR_APPLE,
   TOTAL_TILES,
+  TURN_SLOWDOWN_FACTOR,
   type RegularColor,
 } from './constants';
 import { findBellyMatch } from './match3';
@@ -42,10 +43,15 @@ export function pointsEqual(a: Point, b: Point): boolean {
   return a.x === b.x && a.y === b.y;
 }
 
-export function computeTickMs(snakeLength: number, totalMatches: number): number {
+export function computeTickMs(
+  snakeLength: number,
+  totalMatches: number,
+  isTurning = false,
+): number {
   const extraLength = Math.max(0, snakeLength - 3);
   const reduction = extraLength * 0.75 + totalMatches * 1.1;
-  return Math.max(MIN_TICK_MS, Math.round(BASE_TICK_MS - reduction));
+  const base = Math.max(MIN_TICK_MS, Math.round(BASE_TICK_MS - reduction));
+  return isTurning ? Math.round(base * TURN_SLOWDOWN_FACTOR) : base;
 }
 
 export function computeMatchScore(combo: number): number {
@@ -152,6 +158,8 @@ export function createInitialState(
     segments: startSegments.map((p) => ({ ...p })),
     prevSegments: startSegments.map((p) => ({ ...p })),
     direction: 'RIGHT',
+    prevDirection: 'RIGHT',
+    didTurnThisTick: false,
     inputQueue: [],
     belly: [firstColor, secondColor],
     armoredTailCount: 0,
@@ -214,12 +222,16 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
   const events: GameEvent[] = [];
   state.prevSegments = state.segments.map((p) => ({ ...p }));
 
+  const prevDir = state.direction;
   if (state.inputQueue.length > 0) {
     const queued = state.inputQueue.shift()!;
     if (!isOppositeDirection(queued, state.direction)) {
       state.direction = queued;
     }
   }
+  const didTurn = state.direction !== prevDir;
+  state.prevDirection = prevDir;
+  state.didTurnThisTick = didTurn;
 
   const delta = DIRECTION_VECTORS[state.direction];
   const head = state.segments[0];
@@ -373,7 +385,7 @@ export function stepTick(state: GameState, rng: Rng = mathRng): GameEvent[] {
     }
   }
 
-  state.tickMs = computeTickMs(state.segments.length, state.totalMatches);
+  state.tickMs = computeTickMs(state.segments.length, state.totalMatches, didTurn);
   return events;
 }
 

@@ -8,7 +8,7 @@ import {
 } from '../game/constants';
 import type { Direction } from '../game/types';
 
-export type SwipePhase = 'idle' | 'swipe' | 'post_swipe' | 'drag';
+export type SwipePhase = 'idle' | 'swipe' | 'post_swipe' | 'drag' | 'locked';
 
 export interface SwipeFeedback {
   x: number;
@@ -82,7 +82,7 @@ export class SwipeRecognizer {
   }
 
   public move(x: number, y: number, timeMs = 0): GestureStepResult {
-    if (this.phase === 'idle') {
+    if (this.phase === 'idle' || this.phase === 'locked') {
       return { feedback: null, dragAnchor: this.getDragAnchor() };
     }
 
@@ -138,6 +138,7 @@ export class SwipeRecognizer {
     this.anchorX = x;
     this.anchorY = y;
     this.lastDirection = direction;
+    this.phase = 'locked';
     return {
       feedback: { x, y, direction },
       dragAnchor: this.getDragAnchor(),

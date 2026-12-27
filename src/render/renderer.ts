@@ -6,9 +6,17 @@ import {
   type AppleColor,
   type ShapeKind,
 } from '../game/constants';
-import type { Apple, Direction, GameState, Point } from '../game/types';
+import type { Apple, GameState } from '../game/types';
 import type { AppleVisualToken, ThemeDefinition } from '../ui/themes';
 import type { EffectsManager } from './effects';
+import {
+  computeSegmentPoses,
+  directionToAngle,
+  isCardinalAngle,
+  shortestAngleDelta,
+  snapNearCardinal,
+  type SegmentPose,
+} from './motion';
 
 export interface BoardLayoutRefs {
   shellEl: HTMLElement;
@@ -86,6 +94,9 @@ export class BoardRenderer {
   private ctx: CanvasRenderingContext2D;
   private cssSize = 320;
   private dpr = 1;
+  private visualHeadAngle: number | null = null;
+  private lastRenderMs = 0;
+  private lastElapsedMs = -1;
   private resizeObserver: ResizeObserver | null = null;
   private resizeHandler: (() => void) | null = null;
 
@@ -206,11 +217,19 @@ export class BoardRenderer {
       this.drawApple(ctx, apple, tile, theme, nowMs);
     }
 
+    const dtMs = this.lastRenderMs > 0 ? Math.min(50, Math.max(0, nowMs - this.lastRenderMs)) : 16;
+    this.lastRenderMs = nowMs;
+
+    if (state.status === 'title' || state.elapsedMs < this.lastElapsedMs) {
+      this.visualHeadAngle = directionToAngle(state.direction);
+    }
+    this.lastElapsedMs = state.elapsedMs;
+
     const interp =
-      state.status === 'playing' && state.hitstopMs <= 0
+      (state.status === 'playing' || state.status === 'paused') && state.hitstopMs <= 0
         ? Math.min(1, state.tickAccumulatorMs / Math.max(1, state.tickMs))
         : 1;
-    this.drawSnake(ctx, state, tile, theme, interp, nowMs);
+    this.drawSnake(ctx, state, tile, theme, interp, nowMs, dtMs);
     this.drawEffects(ctx, effects, tile, theme);
 
     if (effects.flashAlpha > 0) {
@@ -372,28 +391,7 @@ export class BoardRenderer {
     ctx.restore();
   }
 
-  private getInterpolatedPositions(state: GameState, interp: number): Point[] {
-    const out: Point[] = [];
-    const cur = state.segments;
-    const prev = state.prevSegments;
-
-    for (let i = 0; i < cur.length; i++) {
-      const c = cur[i];
-      const p = prev[Math.min(i, prev.length - 1)] ?? c;
-      const manhattan = Math.abs(c.x - p.x) + Math.abs(c.y - p.y);
-      if (manhattan > 1) {
-        out.push({ x: c.x, y: c.y });
-      } else {
-        out.push({
-          x: p.x + (c.x - p.x) * interp,
-          y: p.y + (c.y - p.y) * interp,
-        });
-      }
-    }
-    return out;
-  }
-
-  private drawSquareJoint(
+  private drawOrientedJoint(
     ctx: CanvasRenderingContext2D,
     x1: number,
     y1: number,
@@ -404,17 +402,64 @@ export class BoardRenderer {
     outline: string,
     px: number,
   ): void {
-    const midX = (x1 + x2) / 2;
-    const midY = (y1 + y2) / 2;
-    const minX = Math.round(Math.min(x1, midX) - thickness / 2);
-    const minY = Math.round(Math.min(y1, midY) - thickness / 2);
-    const w = Math.max(thickness, Math.round(Math.abs(midX - x1) + thickness));
-    const h = Math.max(thickness, Math.round(Math.abs(midY - y1) + thickness));
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.5) return;
 
+    const angle = snapNearCardinal(Math.atan2(dy, dx));
+    const halfT = thickness / 2;
+    const reach = dist * 0.5 + halfT;
+
+    ctx.save();
+    ctx.translate(x1, y1);
+    ctx.rotate(angle);
     ctx.fillStyle = outline;
-    ctx.fillRect(minX - px, minY - px, w + px * 2, h + px * 2);
+    ctx.fillRect(
+      Math.round(-halfT - px),
+      Math.round(-halfT - px),
+      Math.round(reach + halfT + px * 2),
+      Math.round(thickness + px * 2),
+    );
     ctx.fillStyle = fill;
-    ctx.fillRect(minX, minY, w, h);
+    ctx.fillRect(
+      Math.round(-halfT),
+      Math.round(-halfT),
+      Math.round(reach + halfT),
+      Math.round(thickness),
+    );
+    ctx.restore();
+  }
+
+  private drawSegmentBlock(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    angle: number,
+    size: number,
+    px: number,
+    outlineColor: string,
+    token: AppleVisualToken,
+  ): void {
+    const snappedAngle = snapNearCardinal(angle);
+    if (isCardinalAngle(snappedAngle)) {
+      this.drawPixelGemBlock(
+        ctx,
+        Math.round(cx - size / 2),
+        Math.round(cy - size / 2),
+        size,
+        px,
+        outlineColor,
+        token,
+      );
+      return;
+    }
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(snappedAngle);
+    this.drawPixelGemBlock(ctx, -size / 2, -size / 2, size, px, outlineColor, token);
+    ctx.restore();
   }
 
   private drawPrimedBrackets(
@@ -444,9 +489,10 @@ export class BoardRenderer {
     theme: ThemeDefinition,
     interp: number,
     nowMs: number,
+    dtMs: number,
   ): void {
-    const positions = this.getInterpolatedPositions(state, interp);
-    if (positions.length === 0) return;
+    const poses = computeSegmentPoses(state, interp);
+    if (poses.length === 0) return;
 
     const px = Math.max(1, Math.round(tile / 12));
     const frontPrimed =
@@ -459,9 +505,9 @@ export class BoardRenderer {
     const segSize = Math.round(tile * 0.86);
     const jointThick = Math.round(segSize * 0.62);
 
-    for (let i = positions.length - 1; i >= 1; i--) {
-      const pos = positions[i];
-      const nextPos = positions[i - 1];
+    for (let i = poses.length - 1; i >= 1; i--) {
+      const pos = poses[i];
+      const nextPos = poses[i - 1];
       const cx = (pos.x + 0.5) * tile;
       const cy = (pos.y + 0.5) * tile;
       const ncx = (nextPos.x + 0.5) * tile;
@@ -477,8 +523,8 @@ export class BoardRenderer {
         const meta = COLOR_META[colorKey];
         const token = this.resolveAppleToken(colorKey, theme, nowMs, i);
 
-        this.drawSquareJoint(ctx, cx, cy, ncx, ncy, jointThick, token.fill, theme.ui.shadow, px);
-        this.drawPixelGemBlock(ctx, bx, by, segSize, px, theme.ui.shadow, token);
+        this.drawOrientedJoint(ctx, cx, cy, ncx, ncy, jointThick, token.fill, theme.ui.shadow, px);
+        this.drawSegmentBlock(ctx, cx, cy, pos.angle, segSize, px, theme.ui.shadow, token);
         drawColorblindShape(ctx, meta.shape, cx, cy, tile * 0.2, token.ink);
 
         if (frontPrimed && bellyIndex < 2 && bracketOn) {
@@ -486,8 +532,6 @@ export class BoardRenderer {
         }
       } else {
         const goldSize = Math.round(tile * 0.82);
-        const gx = Math.round(cx - goldSize / 2);
-        const gy = Math.round(cy - goldSize / 2);
         const goldToken: AppleVisualToken = {
           fill: theme.board.goldMid,
           highlight: theme.board.goldLight,
@@ -495,7 +539,7 @@ export class BoardRenderer {
           ink: theme.board.goldRivet,
         };
 
-        this.drawSquareJoint(
+        this.drawOrientedJoint(
           ctx,
           cx,
           cy,
@@ -506,114 +550,99 @@ export class BoardRenderer {
           theme.ui.shadow,
           px,
         );
-        this.drawPixelGemBlock(ctx, gx, gy, goldSize, px, theme.ui.shadow, goldToken);
+        this.drawSegmentBlock(ctx, cx, cy, pos.angle, goldSize, px, theme.ui.shadow, goldToken);
         drawColorblindShape(ctx, 'diamond', cx, cy, tile * 0.16, theme.board.goldRivet);
       }
     }
 
-    this.drawHead(ctx, positions[0], state.direction, state, tile, theme, nowMs);
+    this.drawHead(ctx, poses[0], state, tile, theme, nowMs, dtMs);
   }
 
   private drawHead(
     ctx: CanvasRenderingContext2D,
-    headPos: Point,
-    dir: Direction,
+    headPose: SegmentPose,
     state: GameState,
     tile: number,
     theme: ThemeDefinition,
     nowMs: number,
+    dtMs: number,
   ): void {
     const px = Math.max(1, Math.round(tile / 12));
-    const cx = (headPos.x + 0.5) * tile;
-    const cy = (headPos.y + 0.5) * tile;
+    const cx = (headPose.x + 0.5) * tile;
+    const cy = (headPose.y + 0.5) * tile;
     const headSize = Math.round(tile * 0.92);
-    const hx = Math.round(cx - headSize / 2);
-    const hy = Math.round(cy - headSize / 2);
+    const halfHead = headSize / 2;
+
+    if (this.visualHeadAngle === null || state.status === 'title') {
+      this.visualHeadAngle = headPose.angle;
+    } else if (state.status === 'playing' && state.hitstopMs <= 0) {
+      const delta = shortestAngleDelta(this.visualHeadAngle, headPose.angle);
+      const blend = 1 - Math.exp(-dtMs / 26);
+      this.visualHeadAngle =
+        Math.abs(delta) < 0.01 ? headPose.angle : this.visualHeadAngle + delta * blend;
+    }
+
+    const renderAngle = snapNearCardinal(this.visualHeadAngle);
+    const cardinal = isCardinalAngle(renderAngle);
+    const txOrigin = cardinal ? Math.round(cx) : cx;
+    const tyOrigin = cardinal ? Math.round(cy) : cy;
 
     const nearApple = state.apples.some(
       (a) =>
         Math.abs(a.pos.x - state.segments[0].x) + Math.abs(a.pos.y - state.segments[0].y) <= 2,
     );
 
-    if (nearApple && state.status === 'playing' && Math.floor(nowMs / 130) % 2 === 0) {
-      ctx.fillStyle = theme.board.tongueColor;
-      const stem = px * 2;
-      const tip = px;
-      if (dir === 'RIGHT') {
-        const tx = hx + headSize;
-        const ty = Math.round(cy - px / 2);
-        ctx.fillRect(tx, ty, stem, px);
-        ctx.fillRect(tx + stem, ty - tip, tip, tip);
-        ctx.fillRect(tx + stem, ty + px, tip, tip);
-      } else if (dir === 'LEFT') {
-        const tx = hx - stem;
-        const ty = Math.round(cy - px / 2);
-        ctx.fillRect(tx, ty, stem, px);
-        ctx.fillRect(tx - tip, ty - tip, tip, tip);
-        ctx.fillRect(tx - tip, ty + px, tip, tip);
-      } else if (dir === 'UP') {
-        const tx = Math.round(cx - px / 2);
-        const ty = hy - stem;
-        ctx.fillRect(tx, ty, px, stem);
-        ctx.fillRect(tx - tip, ty - tip, tip, tip);
-        ctx.fillRect(tx + px, ty - tip, tip, tip);
-      } else {
-        const tx = Math.round(cx - px / 2);
-        const ty = hy + headSize;
-        ctx.fillRect(tx, ty, px, stem);
-        ctx.fillRect(tx - tip, ty + stem, tip, tip);
-        ctx.fillRect(tx + px, ty + stem, tip, tip);
-      }
-    }
-
     const collarColor = state.belly[0]
       ? this.resolveAppleToken(state.belly[0], theme, nowMs).fill
       : theme.board.headStroke;
 
+    let eyeGlance = 0;
+    if (state.status === 'playing' && state.inputQueue.length > 0) {
+      const curAngle = directionToAngle(state.direction);
+      const queuedAngle = directionToAngle(state.inputQueue[0]);
+      eyeGlance = Math.sign(shortestAngleDelta(curAngle, queuedAngle)) * Math.max(1, px * 0.8);
+    }
+
+    ctx.save();
+    ctx.translate(txOrigin, tyOrigin);
+    ctx.rotate(renderAngle);
+
+    if (nearApple && state.status === 'playing' && Math.floor(nowMs / 130) % 2 === 0) {
+      ctx.fillStyle = theme.board.tongueColor;
+      const stem = px * 2;
+      const tip = px;
+      const tx = Math.round(halfHead);
+      const ty = Math.round(-px / 2);
+      ctx.fillRect(tx, ty, stem, px);
+      ctx.fillRect(tx + stem, ty - tip, tip, tip);
+      ctx.fillRect(tx + stem, ty + px, tip, tip);
+    }
+
+    const ox = Math.round(-halfHead);
+    const oy = Math.round(-halfHead);
+
     ctx.fillStyle = theme.ui.shadow;
-    ctx.fillRect(hx, hy, headSize, headSize);
+    ctx.fillRect(ox, oy, headSize, headSize);
 
     ctx.fillStyle = collarColor;
-    ctx.fillRect(hx + px, hy + px, headSize - px * 2, headSize - px * 2);
+    ctx.fillRect(ox + px, oy + px, headSize - px * 2, headSize - px * 2);
 
     ctx.fillStyle = theme.board.headFill;
-    ctx.fillRect(hx + px * 2, hy + px * 2, headSize - px * 4, headSize - px * 4);
+    ctx.fillRect(ox + px * 2, oy + px * 2, headSize - px * 4, headSize - px * 4);
 
     const forward = tile * 0.16;
     const side = tile * 0.18;
-    let e1x = cx;
-    let e1y = cy;
-    let e2x = cx;
-    let e2y = cy;
-
-    if (dir === 'RIGHT') {
-      e1x = cx + forward;
-      e1y = cy - side;
-      e2x = cx + forward;
-      e2y = cy + side;
-    } else if (dir === 'LEFT') {
-      e1x = cx - forward;
-      e1y = cy - side;
-      e2x = cx - forward;
-      e2y = cy + side;
-    } else if (dir === 'UP') {
-      e1x = cx - side;
-      e1y = cy - forward;
-      e2x = cx + side;
-      e2y = cy - forward;
-    } else {
-      e1x = cx - side;
-      e1y = cy + forward;
-      e2x = cx + side;
-      e2y = cy + forward;
-    }
+    const e1x = Math.round(forward);
+    const e1y = Math.round(-side + eyeGlance);
+    const e2x = Math.round(forward);
+    const e2y = Math.round(side + eyeGlance);
 
     ctx.fillStyle = theme.board.eyeColor;
     if (state.status === 'gameover') {
       const s = Math.max(1, px);
       for (const [ex, ey] of [
-        [Math.round(e1x), Math.round(e1y)],
-        [Math.round(e2x), Math.round(e2y)],
+        [e1x, e1y],
+        [e2x, e2y],
       ]) {
         ctx.fillRect(ex - s, ey - s, s, s);
         ctx.fillRect(ex + s, ey - s, s, s);
@@ -624,9 +653,11 @@ export class BoardRenderer {
     } else {
       const eyeSize = Math.max(2, Math.round(tile * (nearApple ? 0.2 : 0.16)));
       const halfEye = Math.floor(eyeSize / 2);
-      ctx.fillRect(Math.round(e1x) - halfEye, Math.round(e1y) - halfEye, eyeSize, eyeSize);
-      ctx.fillRect(Math.round(e2x) - halfEye, Math.round(e2y) - halfEye, eyeSize, eyeSize);
+      ctx.fillRect(e1x - halfEye, e1y - halfEye, eyeSize, eyeSize);
+      ctx.fillRect(e2x - halfEye, e2y - halfEye, eyeSize, eyeSize);
     }
+
+    ctx.restore();
   }
 
   private drawEffects(
