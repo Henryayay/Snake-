@@ -1,0 +1,51 @@
+workflows:
+  snakeplus-ios-release:
+    name: SnakePLUS iOS App Store
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      # In Codemagic: Team Settings > Integrations > App Store Connect
+      # Name your API key integration exactly: codemagic_asc_key
+      app_store_connect: codemagic_asc_key
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.henryayay.snakeplus
+      vars:
+        XCODE_PROJECT: "ios/App/App.xcodeproj"
+        XCODE_SCHEME: "App"
+      node: 22
+      xcode: latest
+    cache:
+      cache_paths:
+        - ~/.npm
+        - ~/Library/Caches/org.swift.swiftpm
+    scripts:
+      - name: Install dependencies
+        script: |
+          npm ci
+      - name: Run unit tests
+        script: |
+          npm test
+      - name: Build web app and sync Capacitor iOS
+        script: |
+          npm run ios:sync
+      - name: Apply App Store signing profiles
+        script: |
+          xcode-project use-profiles
+      - name: Build IPA for App Store Connect
+        script: |
+          xcode-project build-ipa \
+            --project "$CM_BUILD_DIR/$XCODE_PROJECT" \
+            --scheme "$XCODE_SCHEME" \
+            --xcargs "CURRENT_PROJECT_VERSION=$CM_BUILD_NUMBER"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        # Uploads straight to App Store Connect (ready for internal TestFlight and App Store submission).
+        # Set to true only if you want external TestFlight beta review.
+        submit_to_testflight: false

@@ -8,15 +8,21 @@
     "build": "tsc && vite build",
     "preview": "vite preview --host 0.0.0.0",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "ios:sync": "tsc && vite build --mode capacitor && npx cap sync ios",
+    "ios:open": "npx cap open ios",
+    "ios:assets": "python scripts/generate-ios-assets.py"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.7.2",
     "typescript": "^5.8.2",
     "vite": "^6.2.2",
     "vite-plugin-pwa": "^0.21.1",
     "vitest": "^3.0.9"
   },
   "dependencies": {
+    "@capacitor/core": "^8.7.2",
+    "@capacitor/ios": "^8.7.2",
     "@fontsource/ibm-plex-mono": "^6.0.0",
     "@fontsource/silkscreen": "^6.0.0"
   }
