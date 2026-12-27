@@ -8,12 +8,19 @@ import {
   type AppleColor,
   type SensitivityId,
 } from '../game/constants';
-import { advanceSimulation, createInitialState, queueDirection } from '../game/engine';
+import {
+  DIRECTION_VECTORS,
+  advanceSimulation,
+  createInitialState,
+  queueDirection,
+} from '../game/engine';
+import { findBellyMatch } from '../game/match3';
 import { createMulberry32, getDailySeedInfo, mathRng, type Rng } from '../game/rng';
 import type { Direction, GameEvent, GameMode, GameState } from '../game/types';
 import { InputController } from '../input/controller';
 import type { DragAnchorState, SwipeFeedback } from '../input/gesture';
 import { EffectsManager } from '../render/effects';
+import { FeelController, type StagedMatchRelease } from '../render/feel';
 import { BoardRenderer } from '../render/renderer';
 import { pixelIcon, pixelShapeSvg } from './icons';
 import {
@@ -26,7 +33,13 @@ import {
   saveSensitivityPreference,
   saveThemePreference,
 } from './storage';
-import { THEME_ORDER, THEMES, applyThemeToDocument, type ThemeId } from './themes';
+import {
+  THEME_ORDER,
+  THEMES,
+  applyThemeToDocument,
+  type ThemeDefinition,
+  type ThemeId,
+} from './themes';
 
 const CHEVRON_SVG: Record<Direction, string> = {
   UP: '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" fill="currentColor"><rect x="6" y="2" width="2" height="2"/><rect x="4" y="4" width="6" height="2"/><rect x="2" y="6" width="10" height="2"/><rect x="2" y="8" width="2" height="2"/><rect x="10" y="8" width="2" height="2"/></svg>',
@@ -35,7 +48,7 @@ const CHEVRON_SVG: Record<Direction, string> = {
   RIGHT: '<svg width="14" height="14" viewBox="0 0 14 14" shape-rendering="crispEdges" fill="currentColor"><rect x="4" y="2" width="2" height="2"/><rect x="4" y="10" width="2" height="2"/><rect x="6" y="2" width="2" height="10"/><rect x="8" y="4" width="2" height="6"/><rect x="10" y="6" width="2" height="2"/></svg>',
 };
 
-const SWIPE_PULSE_MS = 180;
+const SWIPE_PULSE_MS = 200;
 
 export class OvergrowthApp {
   private root: HTMLElement;
@@ -43,22 +56,33 @@ export class OvergrowthApp {
   private rng: Rng = mathRng;
   private mode: GameMode = 'overgrowth';
   private bestScore = 0;
+  private runInitialBest = 0;
   private isNewBest = false;
+  private celebratedNewBest = false;
   private themeId: ThemeId;
   private sensitivity: SensitivityId;
   private showRules = false;
   private hasSwipedInRun = false;
+  private comboPulseTicks = 0;
+  private lastRainbowUrgentSec: number | null = null;
+  private bellyChipEnterPending = false;
 
   private sound: SoundEngine;
+  private feel: FeelController;
   private effects = new EffectsManager();
   private renderer!: BoardRenderer;
   private input!: InputController;
+  private reducedMotionQuery: MediaQueryList | null = null;
+  private reducedMotionHandler: ((e: MediaQueryListEvent) => void) | null = null;
+  private animCleanups = new WeakMap<HTMLElement, () => void>();
 
   private rafId = 0;
   private lastFrameMs = 0;
   private toastTimeout = 0;
   private swipePulseTimeout = 0;
 
+  private cabinetEl!: HTMLElement;
+  private boardFrameEl!: HTMLElement;
   private scoreValEl!: HTMLElement;
   private bestValEl!: HTMLElement;
   private goldValEl!: HTMLElement;
@@ -84,7 +108,24 @@ export class OvergrowthApp {
     this.sensitivity = loadSensitivityPreference();
     applyThemeToDocument(THEMES[this.themeId]);
     this.sound = new SoundEngine(loadMutedPreference());
+    const reducedMotionQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    this.reducedMotionQuery = reducedMotionQuery;
+    this.feel = new FeelController({ reducedMotion: reducedMotionQuery?.matches ?? false });
+    if (reducedMotionQuery) {
+      this.reducedMotionHandler = (e: MediaQueryListEvent) => {
+        this.feel.setReducedMotion(e.matches);
+      };
+      if (typeof reducedMotionQuery.addEventListener === 'function') {
+        reducedMotionQuery.addEventListener('change', this.reducedMotionHandler);
+      } else if (typeof reducedMotionQuery.addListener === 'function') {
+        reducedMotionQuery.addListener(this.reducedMotionHandler);
+      }
+    }
     this.bestScore = loadBestScore('overgrowth');
+    this.runInitialBest = this.bestScore;
     this.state = createInitialState({ mode: 'overgrowth', status: 'title', rng: this.rng });
 
     this.mountDOM();
@@ -156,6 +197,8 @@ export class OvergrowthApp {
       <div class="toast" id="toast" role="status" aria-live="polite"></div>
     `;
 
+    this.cabinetEl = this.root.querySelector('#cabinet')!;
+    this.boardFrameEl = this.root.querySelector('#board-frame')!;
     this.scoreValEl = this.root.querySelector('#hud-score')!;
     this.bestValEl = this.root.querySelector('#hud-best')!;
     this.goldValEl = this.root.querySelector('#hud-gold')!;
@@ -173,11 +216,42 @@ export class OvergrowthApp {
     this.toastEl = this.root.querySelector('#toast')!;
   }
 
+  private retriggerClass(el: HTMLElement, className: string): void {
+    const prevCleanup = this.animCleanups.get(el);
+    if (prevCleanup) {
+      prevCleanup();
+    }
+    el.classList.remove(className);
+    void el.offsetWidth;
+    el.classList.add(className);
+
+    const onEnd = (e: AnimationEvent) => {
+      if (e.target !== el && !(el === this.cabinetEl && e.target === this.boardFrameEl)) return;
+      cleanup();
+    };
+    const cleanup = () => {
+      el.removeEventListener('animationend', onEnd);
+      el.classList.remove(className);
+      if (this.animCleanups.get(el) === cleanup) {
+        this.animCleanups.delete(el);
+      }
+    };
+    this.animCleanups.set(el, cleanup);
+    el.addEventListener('animationend', onEnd);
+  }
+
+  private skipEndBeatAndShowOverlay(): void {
+    if (!this.feel.canSkipEndBeat()) return;
+    this.feel.skipEndBeat();
+    this.feel.setTargetScore(this.state.score, true);
+    this.syncHud();
+    this.renderOverlay();
+  }
+
   private setupSubsystems(): void {
     const canvas = this.root.querySelector<HTMLCanvasElement>('#game-canvas')!;
     const shell = this.root.querySelector<HTMLElement>('#shell')!;
     const hudTop = this.root.querySelector<HTMLElement>('#hud-top')!;
-    const cabinet = this.root.querySelector<HTMLElement>('#cabinet')!;
     const bezelTop = this.root.querySelector<HTMLElement>('#bezel-top')!;
     const boardStage = this.root.querySelector<HTMLElement>('#board-stage')!;
     const rulesBtn = this.root.querySelector<HTMLButtonElement>('#btn-rules')!;
@@ -186,7 +260,7 @@ export class OvergrowthApp {
     this.renderer.observe(shell, {
       shellEl: shell,
       hudTopEl: hudTop,
-      cabinetEl: cabinet,
+      cabinetEl: this.cabinetEl,
       bezelTopEl: bezelTop,
       hintEl: this.swipeHintEl,
       boardStageEl: boardStage,
@@ -199,7 +273,12 @@ export class OvergrowthApp {
       onConfirm: () => {
         if (this.showRules) {
           this.showRules = false;
+          this.sound.playUiClick();
           this.renderOverlay();
+          return;
+        }
+        if (this.feel.isEndBeatActive()) {
+          this.skipEndBeatAndShowOverlay();
           return;
         }
         if (
@@ -222,11 +301,22 @@ export class OvergrowthApp {
       sensitivity: this.sensitivity,
     });
 
+    this.boardFrameEl.addEventListener('pointerdown', (e) => {
+      if (!this.showRules && this.feel.canSkipEndBeat()) {
+        e.preventDefault();
+        this.sound.unlock();
+        this.skipEndBeatAndShowOverlay();
+      }
+    });
+
     this.muteToggleBtn.addEventListener('click', () => {
       this.sound.unlock();
       const nextMuted = !this.sound.isMuted();
       this.sound.setMuted(nextMuted);
       saveMutedPreference(nextMuted);
+      if (!nextMuted) {
+        this.sound.playUiClick();
+      }
       this.muteToggleBtn.innerHTML = pixelIcon(nextMuted ? 'soundOff' : 'soundOn', 16);
       this.muteToggleBtn.setAttribute('aria-pressed', String(nextMuted));
       this.showToast(nextMuted ? 'SOUND OFF' : 'SOUND ON');
@@ -234,6 +324,7 @@ export class OvergrowthApp {
 
     this.themeToggleBtn.addEventListener('click', () => {
       this.sound.unlock();
+      this.sound.playUiClick();
       const idx = THEME_ORDER.indexOf(this.themeId);
       this.themeId = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
       saveThemePreference(this.themeId);
@@ -248,6 +339,7 @@ export class OvergrowthApp {
 
     rulesBtn.addEventListener('click', () => {
       this.sound.unlock();
+      this.sound.playUiClick();
       if (this.state.status === 'playing') {
         this.state.status = 'paused';
         this.hideSwipePulse();
@@ -280,9 +372,15 @@ export class OvergrowthApp {
       this.swipeHintEl.classList.add('faded');
     }
 
+    const dirVec = DIRECTION_VECTORS[feedback.direction];
     window.clearTimeout(this.swipePulseTimeout);
+    this.swipeChevronEl.classList.remove('visible');
     this.swipeChevronEl.innerHTML = CHEVRON_SVG[feedback.direction];
-    this.swipeChevronEl.style.transform = `translate(${Math.round(feedback.x - 9)}px, ${Math.round(feedback.y - 9)}px)`;
+    this.swipeChevronEl.style.setProperty('--swipe-x', `${Math.round(feedback.x - 9)}px`);
+    this.swipeChevronEl.style.setProperty('--swipe-y', `${Math.round(feedback.y - 9)}px`);
+    this.swipeChevronEl.style.setProperty('--swipe-dx', `${dirVec.x * 10}px`);
+    this.swipeChevronEl.style.setProperty('--swipe-dy', `${dirVec.y * 10}px`);
+    void this.swipeChevronEl.offsetWidth;
     this.swipeChevronEl.classList.add('visible');
 
     this.swipePulseTimeout = window.setTimeout(() => {
@@ -300,7 +398,8 @@ export class OvergrowthApp {
       this.dragAnchorEl.classList.remove('active');
       return;
     }
-    this.dragAnchorEl.style.transform = `translate(${Math.round(anchor.x - 5)}px, ${Math.round(anchor.y - 5)}px)`;
+    this.dragAnchorEl.style.setProperty('--anchor-x', `${Math.round(anchor.x - 5)}px`);
+    this.dragAnchorEl.style.setProperty('--anchor-y', `${Math.round(anchor.y - 5)}px`);
     this.dragAnchorEl.classList.add('active');
   }
 
@@ -312,12 +411,14 @@ export class OvergrowthApp {
     if (this.showRules) return;
     if (this.state.status === 'title') {
       this.startNewGame(this.mode);
-      queueDirection(this.state, dir);
+      if (queueDirection(this.state, dir)) {
+        this.sound.playTurn(dir, this.state.inputQueue.length, this.state.segments[0]?.x);
+      }
       return;
     }
     if (this.state.status !== 'playing') return;
     if (queueDirection(this.state, dir)) {
-      this.sound.playTurn();
+      this.sound.playTurn(dir, this.state.inputQueue.length, this.state.segments[0]?.x);
     }
   }
 
@@ -325,7 +426,11 @@ export class OvergrowthApp {
     this.mode = mode;
     this.showRules = false;
     this.isNewBest = false;
+    this.celebratedNewBest = false;
     this.hasSwipedInRun = false;
+    this.comboPulseTicks = 0;
+    this.lastRainbowUrgentSec = null;
+    this.bellyChipEnterPending = false;
     this.swipeHintEl.classList.remove('faded');
     this.hideSwipePulse();
     this.hideDragAnchor();
@@ -340,7 +445,9 @@ export class OvergrowthApp {
     }
 
     this.bestScore = loadBestScore(mode, dailyDateKey);
+    this.runInitialBest = this.bestScore;
     this.effects.clear();
+    this.feel.reset(0);
     this.state = createInitialState({
       mode,
       dailyDateKey,
@@ -349,6 +456,7 @@ export class OvergrowthApp {
     });
     this.lastBellySignature = '';
     this.lastComboBadgeSig = '';
+    this.sound.playStartGame();
     this.syncHud();
     this.renderOverlay();
   }
@@ -356,6 +464,7 @@ export class OvergrowthApp {
   private togglePause(): void {
     if (this.showRules) {
       this.showRules = false;
+      this.sound.playUiClick();
       this.syncHud();
       this.renderOverlay();
       return;
@@ -364,6 +473,7 @@ export class OvergrowthApp {
       this.state.status = 'paused';
       this.hideSwipePulse();
       this.hideDragAnchor();
+      this.sound.playPauseToggle(true);
       this.syncHud();
       this.renderOverlay();
     } else if (this.state.status === 'paused') {
@@ -376,29 +486,69 @@ export class OvergrowthApp {
     this.showRules = false;
     this.state.status = 'playing';
     this.lastFrameMs = performance.now();
+    this.sound.playPauseToggle(false);
     this.syncHud();
     this.renderOverlay();
   }
 
-  private processEvents(events: GameEvent[]): void {
+  private processEvents(events: GameEvent[], prevBelly: readonly AppleColor[]): void {
     const theme = THEMES[this.themeId];
-    for (const ev of events) {
-      this.effects.handleEvent(ev, theme);
+    const workingBelly: AppleColor[] = prevBelly.slice();
+    const matchedInBatch = events.some((e) => e.type === 'match_pop');
+    let cascadeIndex = 0;
 
+    for (const ev of events) {
       switch (ev.type) {
-        case 'apple_eaten':
-          this.sound.playEat(ev.color === 'rainbow');
+        case 'apple_eaten': {
+          workingBelly.unshift(ev.color);
+          cascadeIndex = 0;
+          this.feel.onAppleEaten(ev, this.state.direction, this.state.belly.length);
+          this.effects.triggerAppleEat(ev, this.state.direction, theme);
+          const primed =
+            !matchedInBatch &&
+            this.state.belly.length >= 2 &&
+            (this.state.belly[0] === this.state.belly[1] ||
+              this.state.belly[0] === 'rainbow' ||
+              this.state.belly[1] === 'rainbow');
+          const lastChance =
+            !matchedInBatch &&
+            this.state.combo > 0 &&
+            this.state.applesSinceMatch === COMBO_APPLE_BUDGET - 1;
+          this.sound.playEat(ev.color, { primed, lastChance, gridX: ev.pos.x });
           triggerHaptic(ev.color === 'rainbow' ? [14, 24, 14] : 10);
+          this.retriggerClass(this.scoreValEl, 'bump');
+          if (!matchedInBatch) {
+            this.bellyChipEnterPending = true;
+          }
           break;
+        }
         case 'graze':
-          this.sound.playGraze();
+          this.feel.onGraze(ev, this.state.direction);
+          this.effects.triggerGraze(ev, this.state.direction, theme);
+          this.sound.playGraze(ev.grazesSinceApple, ev.headPos.x);
+          this.retriggerClass(this.scoreValEl, 'bump');
           break;
-        case 'match_pop':
-          this.sound.playMatch(ev.combo, ev.goldAdded, Boolean(ev.goldShatteredPos));
+        case 'match_pop': {
+          const match = findBellyMatch(workingBelly);
+          const preBellyColors =
+            match && match.length === ev.matchedCount
+              ? workingBelly.splice(match.start, match.length)
+              : undefined;
+          this.feel.stageMatchPop({ event: ev, preBellyColors, cascadeIndex });
+          if (cascadeIndex === 0) {
+            this.sound.playMatchAnticipation(ev.combo, ev.positions[0]?.x);
+          }
+          cascadeIndex += 1;
           triggerHaptic(ev.combo >= 2 ? [24, 30, 36] : 22);
           break;
+        }
         case 'rainbow_spawned':
-          this.sound.playRainbowSpawn();
+          this.effects.triggerRainbowSpawn(ev.pos, theme);
+          this.sound.playRainbowSpawn(ev.pos.x);
+          break;
+        case 'rainbow_expired':
+          this.effects.triggerRainbowExpire(ev.pos, theme);
+          this.sound.playRainbowExpire(ev.pos.x);
           break;
         case 'combo_expired':
           this.sound.playComboExpire();
@@ -414,15 +564,51 @@ export class OvergrowthApp {
           );
           this.bestScore = updatedBest;
           this.isNewBest = this.state.score > prevBest && this.state.score > 0;
-          this.sound.playGameOver(ev.reason === 'victory');
+          this.feel.onGameOver(ev, this.state.direction, this.state.segments.length);
+          this.effects.triggerCrash(ev, this.state.direction, theme);
+          this.sound.playGameOver(ev.reason, ev.headPos.x);
           triggerHaptic(ev.reason === 'victory' ? [30, 40, 30, 40, 60] : [50, 30, 90]);
+          if (ev.reason !== 'victory') {
+            const dirVec = DIRECTION_VECTORS[this.state.direction];
+            const kickMag = ev.reason === 'wall' ? 3 : 2;
+            this.cabinetEl.style.setProperty('--kick-x', `${dirVec.x * kickMag}px`);
+            this.cabinetEl.style.setProperty('--kick-y', `${dirVec.y * kickMag}px`);
+            this.retriggerClass(this.cabinetEl, 'kick-crash');
+          }
           this.syncHud();
-          this.renderOverlay();
           break;
         }
         default:
           break;
       }
+    }
+  }
+
+  private handleMatchReleases(released: readonly StagedMatchRelease[], theme: ThemeDefinition): void {
+    for (const staged of released) {
+      this.effects.triggerMatchRelease(staged, theme);
+      this.sound.playMatchRelease(
+        staged.combo,
+        staged.goldAdded,
+        Boolean(staged.goldShatteredPos),
+        {
+          cascadeIndex: staged.cascadeIndex,
+          gridX: staged.positions[0]?.x,
+          tailGridX: staged.goldShatteredPos?.x ?? staged.goldTailPos?.x,
+        },
+      );
+      this.retriggerClass(this.scoreValEl, 'bump-big');
+      this.retriggerClass(this.comboBadgeEl, 'bump');
+      if (staged.goldAdded) {
+        this.retriggerClass(this.goldValEl, 'gold-forge');
+      } else if (staged.goldShatteredPos) {
+        this.retriggerClass(this.goldValEl, 'gold-shatter');
+      }
+      const dirVec = DIRECTION_VECTORS[this.state.direction];
+      const recoil = staged.combo >= 2 ? 2.5 : 1.5;
+      this.cabinetEl.style.setProperty('--kick-x', `${-dirVec.x * recoil}px`);
+      this.cabinetEl.style.setProperty('--kick-y', `${-dirVec.y * recoil}px`);
+      this.retriggerClass(this.cabinetEl, 'kick-match');
     }
   }
 
@@ -434,15 +620,17 @@ export class OvergrowthApp {
     this.pauseToggleBtn.innerHTML = pixelIcon(this.state.status === 'paused' ? 'play' : 'pause', 16);
     this.pauseToggleBtn.title = this.state.status === 'paused' ? 'Resume' : 'Pause';
 
-    this.scoreValEl.textContent = this.state.score.toLocaleString();
-    const displayBest = Math.max(this.bestScore, this.state.score);
+    const displayedScore = this.feel.getDisplayedScore();
+    this.scoreValEl.textContent = displayedScore.toLocaleString();
+    const displayBest = Math.max(this.bestScore, displayedScore);
     this.bestValEl.textContent = displayBest.toLocaleString();
     this.goldValEl.textContent = String(this.state.armoredTailCount);
 
     if (isRunActive && this.state.combo > 0) {
       const remaining = Math.max(0, COMBO_APPLE_BUDGET - this.state.applesSinceMatch);
       const level = this.state.combo >= 2 ? 'hot' : '1';
-      const comboSig = `${this.state.combo}:${remaining}:${level}`;
+      const urgent = remaining === 1 ? 'true' : 'false';
+      const comboSig = `${this.state.combo}:${remaining}:${level}:${urgent}`;
       if (comboSig !== this.lastComboBadgeSig) {
         this.lastComboBadgeSig = comboSig;
         const pipsHtml = Array.from(
@@ -451,12 +639,14 @@ export class OvergrowthApp {
         ).join('');
         this.comboBadgeEl.classList.add('visible');
         this.comboBadgeEl.dataset.level = level;
+        this.comboBadgeEl.dataset.urgent = urgent;
         this.comboBadgeEl.innerHTML = `<span class="combo-mult">${this.state.combo}X</span><span class="combo-pips" aria-hidden="true">${pipsHtml}</span>`;
       }
     } else if (this.lastComboBadgeSig !== 'hidden') {
       this.lastComboBadgeSig = 'hidden';
       this.comboBadgeEl.classList.remove('visible');
       this.comboBadgeEl.dataset.level = '0';
+      this.comboBadgeEl.dataset.urgent = 'false';
       this.comboBadgeEl.innerHTML = '';
     }
 
@@ -474,6 +664,8 @@ export class OvergrowthApp {
         : `${this.themeId}:${this.state.belly.join(',')}`;
     if (sig !== this.lastBellySignature) {
       this.lastBellySignature = sig;
+      const shouldAnimateEnter = this.bellyChipEnterPending;
+      this.bellyChipEnterPending = false;
       if (this.state.status === 'title') {
         this.bellyStripEl.innerHTML =
           '<span class="belly-head-tag">BELLY</span><span class="belly-placeholder">MATCH 3 BEHIND HEAD</span>';
@@ -491,7 +683,8 @@ export class OvergrowthApp {
           const token = theme.apples[c];
           const primedClass = frontPrimed && idx < 2 ? ' primed' : '';
           const rainbowClass = c === 'rainbow' ? ' rainbow-chip' : '';
-          return `<span class="belly-chip${primedClass}${rainbowClass}" style="background:${token.fill};border-color:${token.shadow}">${pixelShapeSvg(meta.shape, token.ink, 10)}</span>`;
+          const enterClass = shouldAnimateEnter && idx === 0 ? ' belly-chip--enter' : '';
+          return `<span class="belly-chip${primedClass}${rainbowClass}${enterClass}" style="background:${token.fill};border-color:${token.shadow}">${pixelShapeSvg(meta.shape, token.ink, 10)}</span>`;
         })
         .join('');
 
@@ -523,6 +716,7 @@ export class OvergrowthApp {
     buttons.forEach((btn) => {
       btn.addEventListener('click', () => {
         this.sound.unlock();
+        this.sound.playUiClick();
         const id = btn.dataset.sens as SensitivityId;
         this.sensitivity = id;
         saveSensitivityPreference(id);
@@ -568,13 +762,15 @@ export class OvergrowthApp {
         </div>
       `;
       this.overlayEl.querySelector('#btn-close-rules')?.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playUiClick();
         this.showRules = false;
         this.renderOverlay();
       });
       return;
     }
 
-    if (this.state.status === 'playing') {
+    if (this.state.status === 'playing' || this.feel.isEndBeatActive()) {
       this.overlayEl.classList.add('hidden');
       return;
     }
@@ -601,9 +797,11 @@ export class OvergrowthApp {
       this.overlayEl.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.sound.unlock();
+          this.sound.playUiClick();
           this.mode = btn.dataset.mode as GameMode;
           const info = this.mode === 'daily' ? getDailySeedInfo() : null;
           this.bestScore = loadBestScore(this.mode, info?.dateKey ?? null);
+          this.runInitialBest = this.bestScore;
           this.syncHud();
           this.renderOverlay();
         });
@@ -618,6 +816,7 @@ export class OvergrowthApp {
 
       this.overlayEl.querySelector('#btn-open-rules')?.addEventListener('click', () => {
         this.sound.unlock();
+        this.sound.playUiClick();
         this.showRules = true;
         this.renderOverlay();
       });
@@ -647,6 +846,8 @@ export class OvergrowthApp {
         this.startNewGame(this.mode);
       });
       this.overlayEl.querySelector('#btn-pause-rules')?.addEventListener('click', () => {
+        this.sound.unlock();
+        this.sound.playUiClick();
         this.showRules = true;
         this.renderOverlay();
       });
@@ -687,18 +888,27 @@ export class OvergrowthApp {
 
     this.overlayEl.querySelector('#btn-title')?.addEventListener('click', () => {
       this.sound.unlock();
+      this.sound.playUiClick();
       this.hasSwipedInRun = false;
+      this.comboPulseTicks = 0;
+      this.lastRainbowUrgentSec = null;
+      this.bellyChipEnterPending = false;
+      this.celebratedNewBest = false;
       this.swipeHintEl.classList.remove('faded');
       this.hideSwipePulse();
       this.hideDragAnchor();
       this.state = createInitialState({ mode: this.mode, status: 'title', rng: mathRng });
       this.effects.clear();
+      this.feel.reset(0);
       this.lastBellySignature = '';
+      this.lastComboBadgeSig = '';
       this.syncHud();
       this.renderOverlay();
     });
 
     this.overlayEl.querySelector('#btn-share')?.addEventListener('click', () => {
+      this.sound.unlock();
+      this.sound.playUiClick();
       void this.shareResult();
     });
   }
@@ -745,17 +955,111 @@ export class OvergrowthApp {
     const tick = (nowMs: number) => {
       const dtMs = Math.max(0, nowMs - this.lastFrameMs);
       this.lastFrameMs = nowMs;
+      const theme = THEMES[this.themeId];
 
       if (this.state.status === 'playing') {
+        const prevHeadRef = this.state.segments[0];
+        const prevBelly = this.state.belly.slice();
+        const prevAppleIds = new Set(this.state.apples.map((a) => a.id));
+
         const events = advanceSimulation(this.state, dtMs, this.rng);
-        if (events.length > 0) {
-          this.processEvents(events);
+        const didStep = this.state.segments[0] !== prevHeadRef;
+
+        if (didStep) {
+          const tickPrevDir = this.state.prevDirection;
+          const tickFeel = this.feel.onTick(this.state, tickPrevDir, this.state.didTurnThisTick);
+          if (tickFeel.clutchDodged) {
+            this.effects.triggerClutchDodge(
+              this.state.segments[0],
+              tickPrevDir,
+              this.state.direction,
+              theme,
+            );
+            this.sound.playClutchDodge(this.state.segments[0].x);
+          }
+
+          if (
+            this.state.status === 'playing' &&
+            this.state.combo >= 2 &&
+            this.state.hitstopMs <= 0
+          ) {
+            this.comboPulseTicks += 1;
+            if (this.comboPulseTicks % 2 === 1) {
+              this.sound.playComboPulse(this.state.combo, Math.floor(this.comboPulseTicks / 2));
+            }
+          } else if (this.state.combo < 2) {
+            this.comboPulseTicks = 0;
+          }
+
+          for (const apple of this.state.apples) {
+            if (apple.color !== 'rainbow' && !prevAppleIds.has(apple.id)) {
+              this.effects.triggerAppleSpawn(apple.pos, apple.color, theme);
+            }
+          }
         }
-        this.syncHud();
+
+        if (events.length > 0) {
+          this.processEvents(events, prevBelly);
+        }
+
+        if (this.state.status === 'playing') {
+          const released = this.feel.releaseReadyMatches(this.state);
+          if (released.length > 0) {
+            this.handleMatchReleases(released, theme);
+          }
+
+          const rainbow = this.state.apples.find((a) => a.color === 'rainbow');
+          if (
+            rainbow &&
+            rainbow.remainingMs !== null &&
+            rainbow.remainingMs > 0 &&
+            rainbow.remainingMs <= 3000
+          ) {
+            const sec = Math.ceil(rainbow.remainingMs / 1000);
+            if (sec !== this.lastRainbowUrgentSec) {
+              this.lastRainbowUrgentSec = sec;
+              this.sound.playRainbowTick(sec, rainbow.pos.x);
+              this.retriggerClass(this.rainbowPillEl, 'tick');
+            }
+          } else {
+            this.lastRainbowUrgentSec = null;
+          }
+        } else {
+          this.lastRainbowUrgentSec = null;
+        }
+
+        this.feel.setTargetScore(this.state.score);
+        if (
+          this.state.status === 'playing' &&
+          !this.celebratedNewBest &&
+          this.runInitialBest > 0 &&
+          this.state.score > this.runInitialBest
+        ) {
+          this.celebratedNewBest = true;
+          this.sound.playNewBest();
+          this.retriggerClass(this.bestValEl, 'new-best-flash');
+        }
       }
 
-      this.effects.update(dtMs);
-      this.renderer.render(this.state, this.effects, THEMES[this.themeId], nowMs);
+      if (this.state.status !== 'paused') {
+        const prevDisplayedScore = this.feel.getDisplayedScore();
+        const { endBeatJustFinished } = this.feel.update(dtMs, this.state);
+        this.effects.update(dtMs);
+
+        if (endBeatJustFinished) {
+          this.feel.setTargetScore(this.state.score, true);
+          this.syncHud();
+          this.renderOverlay();
+        } else if (
+          this.state.status === 'playing' ||
+          this.feel.getDisplayedScore() !== prevDisplayedScore ||
+          this.feel.getDisplayedScore() !== this.state.score
+        ) {
+          this.syncHud();
+        }
+      }
+
+      this.renderer.render(this.state, this.feel, this.effects, theme, nowMs);
       this.rafId = window.requestAnimationFrame(tick);
     };
 
@@ -766,6 +1070,14 @@ export class OvergrowthApp {
     window.cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.toastTimeout);
     window.clearTimeout(this.swipePulseTimeout);
+    if (this.reducedMotionQuery && this.reducedMotionHandler) {
+      if (typeof this.reducedMotionQuery.removeEventListener === 'function') {
+        this.reducedMotionQuery.removeEventListener('change', this.reducedMotionHandler);
+      } else if (typeof this.reducedMotionQuery.removeListener === 'function') {
+        this.reducedMotionQuery.removeListener(this.reducedMotionHandler);
+      }
+      this.reducedMotionHandler = null;
+    }
     this.hideDragAnchor();
     this.input.destroy();
     this.renderer.destroy();
