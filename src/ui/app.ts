@@ -331,7 +331,7 @@ export class OvergrowthApp {
       applyThemeToDocument(THEMES[this.themeId]);
       this.lastBellySignature = '';
       this.syncHud();
-      if (this.showRules) {
+      if (this.showRules || this.state.status === 'title') {
         this.renderOverlay();
       }
       this.showToast(THEMES[this.themeId].name);
@@ -667,8 +667,7 @@ export class OvergrowthApp {
       const shouldAnimateEnter = this.bellyChipEnterPending;
       this.bellyChipEnterPending = false;
       if (this.state.status === 'title') {
-        this.bellyStripEl.innerHTML =
-          '<span class="belly-head-tag">BELLY</span><span class="belly-placeholder">MATCH 3 BEHIND HEAD</span>';
+        this.bellyStripEl.innerHTML = '<span class="belly-head-tag">BELLY</span>';
         return;
       }
       const maxChips = 9;
@@ -705,7 +704,7 @@ export class OvergrowthApp {
     }).join('');
     return `
       <div class="setting-row" role="group" aria-label="Swipe sensitivity">
-        <span class="setting-label">SWIPE</span>
+        <span class="setting-label">SENS</span>
         <div class="seg-pills">${buttons}</div>
       </div>
     `;
@@ -726,7 +725,7 @@ export class OvergrowthApp {
           b.classList.toggle('active', isActive);
           b.setAttribute('aria-pressed', String(isActive));
         });
-        this.showToast(`SWIPE ${SENSITIVITY_PRESETS[id].label}`);
+        this.showToast(`SENS ${SENSITIVITY_PRESETS[id].label}`);
       });
     });
   }
@@ -752,11 +751,11 @@ export class OvergrowthApp {
           <h2 class="game-title">HOW TO PLAY</h2>
           <div class="legend-grid">${legendHtml}</div>
           <ul class="rules-list">
-            <li><strong>FRONT BELLY:</strong> Apples enter right behind your head. Line up <strong>3 matching colors</strong> to pop.</li>
-            <li><strong>GOLD TAIL:</strong> A <strong>1X Match-3</strong> fuses into <strong>+1 permanent Gold Tail</strong>.</li>
-            <li><strong>COMBO CHAIN:</strong> Match again within <strong>3 apples</strong> (no timer) for <strong>2X+</strong> (150 x combo^2) and <strong>shatter 1 Gold Tail</strong>.</li>
-            <li><strong>RAINBOW:</strong> Spawns every 2 matches for 12s as a wildcard (+25 pts).</li>
-            <li><strong>GRAZE:</strong> Skim next to your body for +5 pts (4 max per apple).</li>
+            <li><strong>MATCH-3.</strong> Line up 3 matching colors behind your head to pop.</li>
+            <li><strong>GOLD TAIL.</strong> First match adds a permanent gold tail segment.</li>
+            <li><strong>COMBO.</strong> Match again within 3 apples to multiply score and shatter gold tails.</li>
+            <li><strong>RAINBOW.</strong> Wildcard apple that spawns every 2 matches.</li>
+            <li><strong>GRAZE.</strong> Skim close to your body for bonus points.</li>
           </ul>
           <button type="button" class="primary-btn" id="btn-close-rules">GOT IT</button>
         </div>
@@ -778,19 +777,42 @@ export class OvergrowthApp {
     this.overlayEl.classList.remove('hidden');
 
     if (this.state.status === 'title') {
-      const daily = getDailySeedInfo();
+      const gemLeft = (['red', 'cyan', 'lime'] as const)
+        .map(
+          (c) =>
+            `<span class="variant-gem" style="background:${theme.apples[c].fill};border-color:${theme.apples[c].shadow}"></span>`,
+        )
+        .join('');
+      const gemRight = (['lime', 'cyan', 'red'] as const)
+        .map(
+          (c) =>
+            `<span class="variant-gem" style="background:${theme.apples[c].fill};border-color:${theme.apples[c].shadow}"></span>`,
+        )
+        .join('');
+      const modeNote =
+        this.mode === 'daily'
+          ? '<p class="mode-note">Fixed daily seed. Daily high score.</p>'
+          : '';
       this.overlayEl.innerHTML = `
         <div class="card" data-no-drag>
-          <h1 class="game-title title-hero">SNAKE+</h1>
-          <p class="subtitle">16x16 Snake meets front-loaded Match-3 digestion &amp; untimed Combo Shatters.</p>
-          <div class="mode-pills" role="tablist" aria-label="Game mode">
-            <button type="button" class="mode-btn ${this.mode === 'overgrowth' ? 'active' : ''}" data-mode="overgrowth">CLASSIC</button>
-            <button type="button" class="mode-btn ${this.mode === 'daily' ? 'active' : ''}" data-mode="daily">DAILY ${daily.dateKey.slice(5)}</button>
+          <div class="title-lockup">
+            <h1 class="game-title title-hero">SNAKE<span class="title-plus">+</span></h1>
+            <div class="variant-banner" aria-label="Match-3">
+              <span class="variant-gems" aria-hidden="true">${gemLeft}</span>
+              <span class="variant-label">MATCH-3</span>
+              <span class="variant-gems" aria-hidden="true">${gemRight}</span>
+            </div>
+          </div>
+          <div class="mode-group">
+            <div class="mode-pills" role="tablist" aria-label="Game mode">
+              <button type="button" class="mode-btn ${this.mode === 'overgrowth' ? 'active' : ''}" data-mode="overgrowth">CLASSIC</button>
+              <button type="button" class="mode-btn ${this.mode === 'daily' ? 'active' : ''}" data-mode="daily">DAILY</button>
+            </div>
+            ${modeNote}
           </div>
           ${this.renderSensitivityControl()}
           <button type="button" class="primary-btn" id="btn-play">${pixelIcon('play', 14)}<span>PLAY</span></button>
           <button type="button" class="secondary-btn" id="btn-open-rules">${pixelIcon('info', 14)}<span>RULES</span></button>
-          <p class="controls-hint">SWIPE ANYWHERE / ARROWS / WASD</p>
         </div>
       `;
 
@@ -827,7 +849,6 @@ export class OvergrowthApp {
       this.overlayEl.innerHTML = `
         <div class="card" data-no-drag>
           <h2 class="game-title">PAUSED</h2>
-          <p class="subtitle">Game paused. Rainbow timer is frozen.</p>
           ${this.renderSensitivityControl()}
           <button type="button" class="primary-btn" id="btn-resume">${pixelIcon('play', 14)}<span>RESUME</span></button>
           <div class="btn-row">
@@ -857,10 +878,10 @@ export class OvergrowthApp {
     const isVictory = this.state.status === 'victory';
     const reasonText =
       this.state.gameOverReason === 'wall'
-        ? 'Hit the arena wall.'
+        ? 'Hit the wall.'
         : this.state.gameOverReason === 'self'
-          ? 'Tangled in your own tail.'
-          : 'Filled every tile of the 16x16 arena!';
+          ? 'Hit your tail.'
+          : 'Board cleared!';
 
     this.overlayEl.innerHTML = `
       <div class="card" data-no-drag>

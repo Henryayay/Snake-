@@ -16,7 +16,7 @@ export default defineConfig(({ mode }) => ({
             manifest: {
               name: 'SNAKE+',
               short_name: 'SNAKE+',
-              description: 'Classic 16x16 Snake meets front-loaded Match-3 digestion and untimed Combo Shatters.',
+              description: 'Snake meets Match-3.',
               theme_color: '#0d0d12',
               background_color: '#0d0d12',
               display: 'standalone',
